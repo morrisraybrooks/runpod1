@@ -23,6 +23,7 @@ Config via environment variables (all optional, sensible defaults):
   QWEN_MAX_STEPS  tool-call iterations per turn, default 40
   QWEN_CTX_CHARS  history budget before compaction, default 120000
   QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
+  QWEN_THINKING   "on" to let reasoning models think by default; default off
 """
 
 import os
@@ -63,6 +64,10 @@ PORT      = int(os.environ.get("QWEN_PORT", "8000"))
 MAX_STEPS = int(os.environ.get("QWEN_MAX_STEPS", "40"))   # tool-call iterations per turn
 CTX_CHARS = int(os.environ.get("QWEN_CTX_CHARS", "120000"))  # history budget
 MAX_NUDGES = 2          # retries when a turn is all thinking and no answer
+# Reasoning models burn minutes thinking before they touch a file, and often
+# spend a whole turn thinking and answer nothing. Off by default; the page has
+# a toggle, and QWEN_THINKING=on flips the default back.
+THINKING_DEFAULT = os.environ.get("QWEN_THINKING", "off").strip().lower() in ("1", "on", "true", "yes")
 BASH_TIMEOUT = 120      # seconds per shell command
 
 READ_MAX_BYTES = 60000  # most a single read_file returns
@@ -594,7 +599,8 @@ def favicon():
 def config(request: Request):
     check_auth(request)
     return {"model": current_model(), "workspace": str(WORKSPACE),
-            "backend": current_backend(), "max_steps": MAX_STEPS}
+            "backend": current_backend(), "max_steps": MAX_STEPS,
+            "thinking": THINKING_DEFAULT}
 
 @app.get("/api/tree")
 def tree(request: Request, path: str = "."):
@@ -683,11 +689,14 @@ async def undo(request: Request):
     return {"ok": True, "path": target, "restored_from": newest.name,
             "steps_left": left}
 
-def stream_completion(messages):
+def stream_completion(messages, thinking=None):
     """Stream one model turn. Yields ('text', delta) as tokens arrive, then
     one final ('final', assistant_message) with content + any tool_calls."""
     payload = {"model": current_model(), "messages": messages, "tools": TOOL_SCHEMA,
                "temperature": 0.3, "stream": True}
+    if not (THINKING_DEFAULT if thinking is None else thinking):
+        # Qwen3 and friends read this out of the chat template.
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     r = requests.post(f"{current_backend()}/chat/completions", json=payload,
                       stream=True, timeout=600)
     r.raise_for_status()
@@ -761,6 +770,9 @@ async def chat(request: Request):
     check_auth(request)
     body = await request.json()
     history = body.get("messages", [])
+    thinking = body.get("thinking")
+    if thinking is None:
+        thinking = THINKING_DEFAULT
 
     # fold workspace house-rules (CLAUDE.md / AGENTS.md) into the system prompt
     sysprompt = SYSTEM_PROMPT
@@ -786,7 +798,7 @@ async def chat(request: Request):
                     yield json.dumps({"type": "note",
                         "note": f"trimmed {trimmed} old tool results to free context"}) + "\n"
                 final = None
-                for kind, data in stream_completion(messages):
+                for kind, data in stream_completion(messages, thinking):
                     if kind == "text":
                         yield json.dumps({"type": "text", "delta": data}) + "\n"
                     elif kind == "thinking":

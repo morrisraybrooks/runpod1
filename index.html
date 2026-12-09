@@ -85,6 +85,10 @@
     <div id="composer">
       <input id="input" placeholder="Ask the agent to build or change something…"
              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
+      <label id="thinkToggle" title="Let the model reason before answering. Much slower."
+        style="display:flex;align-items:center;gap:8px;font-size:17px;color:var(--muted);white-space:nowrap;cursor:pointer;">
+        <input type="checkbox" id="thinkBox" style="width:22px;height:22px;cursor:pointer;"> 🧠 Think
+      </label>
       <button id="contBtn" class="ghost" style="display:none" onclick="continueRun()">▶ Continue</button>
       <button id="sendBtn" onclick="send()">Send</button>
     </div>
@@ -213,7 +217,8 @@ async function run(){
   let botBubble=null, thinkBubble=null, thinkSpan=null;
   try{
     const r = await fetch("/api/chat", {method:"POST", headers:H(),
-      body: JSON.stringify({messages: history})});
+      body: JSON.stringify({messages: history,
+                            thinking: document.getElementById("thinkBox").checked})});
     if(r.status===401){ badToken(); return; }
     const reader = r.body.getReader();
     const dec = new TextDecoder();
@@ -270,7 +275,10 @@ async function run(){
 function init(){
   refreshTree();
   fetch("/api/config",{headers:H()}).then(r=>r.json())
-    .then(c=>setStatus("Model: "+c.model)).catch(()=>{});
+    .then(c=>{
+      document.getElementById("thinkBox").checked = !!c.thinking;
+      setStatus("Model: "+c.model+(c.thinking?" (thinking on)":""));
+    }).catch(()=>{});
 }
 if(TOKEN){ init(); } else { showLogin(); }
 </script>

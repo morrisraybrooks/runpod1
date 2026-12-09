@@ -42,6 +42,7 @@ def main():
     (ws / "blob.bin").write_bytes(bytes(range(256)) * 4)
     (ws / "big.py").write_text("\n".join("line %d" % i for i in range(5000)))
     m = load(ws, backups)
+    real_stream = m.stream_completion   # later tests replace it with fakes
 
     # ---------------- sandbox
     try:
@@ -159,7 +160,7 @@ def main():
     # ---------------- the agent loop
     from fastapi.testclient import TestClient
     calls = {"n": 0}
-    def always_tool(messages):
+    def always_tool(messages, thinking=None):
         calls["n"] += 1
         yield ("text", "step %d " % calls["n"])
         yield ("final", {"role": "assistant", "content": "step %d " % calls["n"],
@@ -176,16 +177,16 @@ def main():
     check("loop reports hitting the step cap", "limit" in kinds, kinds)
     check("loop always ends with done", kinds[-1] == "done", kinds)
 
-    def bad_calls(messages):
+    def bad_calls(messages, thinking=None):
         yield ("final", {"role": "assistant", "content": "", "tool_calls": [
             {"id": "a", "type": "function", "function": {"name": "nosuch", "arguments": "{}"}},
             {"id": "b", "type": "function", "function": {"name": "read_file", "arguments": "{not json"}},
             {"id": "d", "type": "function", "function": {"name": "read_file", "arguments": '{"bogus":1}'}}]})
     state = {"n": 0}
-    def once_then_answer(messages):
+    def once_then_answer(messages, thinking=None):
         state["n"] += 1
         if state["n"] == 1:
-            yield from bad_calls(messages)
+            yield from bad_calls(messages, thinking)
         else:
             yield ("final", {"role": "assistant", "content": "ok"})
     m.stream_completion = once_then_answer
@@ -198,7 +199,7 @@ def main():
     check("wrong arguments are explained", any("wrong arguments" in r for r in results), results)
 
     # ---------------- reasoning models (thinking is streamed separately)
-    def thinker(messages):
+    def thinker(messages, thinking=None):
         # mimics llama.cpp serving a reasoning model: lots of reasoning_content,
         # then a real answer
         for w in ["I ", "should ", "look ", "first"]:
@@ -224,7 +225,7 @@ def main():
 
     # a turn that is ALL thinking and no answer must not look like success
     tries = {"n": 0}
-    def all_thinking(messages):
+    def all_thinking(messages, thinking=None):
         tries["n"] += 1
         yield ("thinking", "hmm " * 10)
         if tries["n"] >= 3:
@@ -246,7 +247,7 @@ def main():
           sum(1 for k in kinds if k == "stalled") <= m.MAX_NUDGES + 1, kinds)
 
     tries["n"] = -99   # never recovers
-    def never_answers(messages):
+    def never_answers(messages, thinking=None):
         yield ("thinking", "hmm")
         yield ("final", {"role": "assistant", "content": "", "_thought_chars": 3})
     m.stream_completion = never_answers
@@ -255,6 +256,27 @@ def main():
     kinds = [json.loads(l)["type"] for l in resp.text.strip().splitlines()]
     check("a model that never answers gives up cleanly",
           kinds.count("stalled") == m.MAX_NUDGES + 1 and kinds[-1] == "done", kinds)
+
+    # ---------------- thinking toggle
+    sent = {}
+    class FakeStream:
+        status_code = 200
+        def raise_for_status(self): pass
+        def iter_lines(self):
+            return [b'data: {"choices":[{"delta":{"content":"hi"}}]}', b'data: [DONE]']
+    def fake_post(url, json=None, stream=None, timeout=None):
+        sent.clear(); sent.update(json or {})
+        return FakeStream()
+    m.requests.post = fake_post
+    list(real_stream([{"role": "user", "content": "x"}], thinking=False))
+    check("thinking off sends enable_thinking=false",
+          sent.get("chat_template_kwargs") == {"enable_thinking": False}, sent.get("chat_template_kwargs"))
+    list(real_stream([{"role": "user", "content": "x"}], thinking=True))
+    check("thinking on sends no override", "chat_template_kwargs" not in sent, sent.keys())
+    m.THINKING_DEFAULT = False
+    list(real_stream([{"role": "user", "content": "x"}]))
+    check("the default is thinking off",
+          sent.get("chat_template_kwargs") == {"enable_thinking": False})
 
     # ---------------- the model id follows whichever pod is up
     m._model_cache.clear()
