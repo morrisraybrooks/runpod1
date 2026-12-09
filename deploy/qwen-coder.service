@@ -1,0 +1,15 @@
+[Unit]
+Description=Qwen Coder web tool (follows the live Runpod)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/morris/qwen-coder
+EnvironmentFile=/home/morris/.config/qwen-coder.env
+ExecStart=/home/morris/qwen-coder/.venv/bin/python /home/morris/qwen-coder/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
