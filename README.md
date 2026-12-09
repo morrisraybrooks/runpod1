@@ -1,9 +1,42 @@
 # Qwen Coder
 
 A tiny web-based AI coding tool. One page: file tree + editor + chat.
-The agent lists/reads/writes files and runs shell commands inside ONE
-workspace folder, powered by your llama.cpp (OpenAI-compatible) endpoint.
-Replies stream token-by-token.
+The agent searches, reads and edits files and runs shell commands inside
+ONE workspace folder, powered by your llama.cpp (OpenAI-compatible)
+endpoint. Replies stream token-by-token.
+
+## What the agent can do
+| Tool | What it does |
+|------|--------------|
+| `glob` | find files by name pattern (`**/*.py`) |
+| `grep` | search file contents by regex, returns `path:line: text` |
+| `list_dir` | list a folder |
+| `read_file` | read a text file, in pages for big ones |
+| `edit_file` | search-and-replace one exact chunk of a file |
+| `write_file` | create a file (or rewrite one it has already read) |
+| `run_bash` | run a shell command in the workspace |
+
+## Built for small local models
+A 7B model is not a careful typist, so the harness guards the places it
+slips:
+
+- **Edits, not rewrites.** `edit_file` replaces an exact chunk. If the
+  model retypes the code with the wrong indentation, the error hands back
+  the file's own text, character for character, to copy. Whole-file
+  rewrites are what makes small models delete your code.
+- **No blind clobbering.** `write_file` refuses to overwrite a file the
+  model has not read in that turn.
+- **Undo.** Every write is backed up first. The **↩ Undo write** button
+  rolls the last one back, and pressing it again steps further back.
+  Backups live in `~/.cache/qwen-coder/backups`, deliberately OUTSIDE the
+  workspace, so they can never land in your git repo.
+- **Context that does not overflow.** Reads are capped and paged. When the
+  history gets long, old tool output is trimmed (oldest first, in matching
+  pairs) instead of blowing the context window.
+- **It does not quit halfway.** 40 tool calls per turn; if it hits the cap
+  the chat shows a **▶ Continue** button that picks up where it stopped.
+- **Useful errors.** Bad tool name, bad JSON, wrong arguments and ambiguous
+  edits all come back as a message telling the model how to fix the call.
 
 ## Run (on the pod)
     export QWEN_TOKEN="pick-a-long-password"
@@ -22,6 +55,14 @@ Unmount with ./unmount-camper.sh
 - QWEN_WORKSPACE  folder the agent may touch, default ./workspace
 - QWEN_TOKEN      login password (if blank, a random one is printed)
 - QWEN_PORT       default 8000
+- QWEN_MAX_STEPS  tool calls per turn, default 40
+- QWEN_CTX_CHARS  history size before trimming, default 120000
+- QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
+
+## Tests
+No model needed — the backend is stubbed:
+
+    .venv/bin/python tests/test_harness.py
 
 ## Needs
 - Start llama.cpp with --jinja so tool calls actually run.
@@ -32,3 +73,5 @@ Unmount with ./unmount-camper.sh
 - Mounted over Tailscale, the agent writes REAL files on your ODROID.
   Camper is a PUBLIC git repo: keep secrets/VIN/address out of commits
   (the loaded CLAUDE.md tells the agent this, but check diffs yourself).
+- Undo covers one file at a time, newest write first. It is a safety net,
+  not a substitute for committing before you let the agent loose.

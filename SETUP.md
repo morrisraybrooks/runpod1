@@ -13,8 +13,9 @@ You (browser) -> Qwen Coder (ODROID, localhost:8000) -> whichever pod is up
 
 ## Pieces
 - **Qwen Coder** (`server.py`, `index.html`): web coding tool — file tree,
-  editor, streaming chat. The model does real work via tools (list/read/write
-  files, run shell) inside a workspace folder. Token-gated.
+  editor, streaming chat. The model does real work via tools (glob, grep,
+  list, read, surgical edit, write, run shell) inside a workspace folder,
+  with automatic backups and undo. Token-gated.
 - **runpod-monitor/**: Qt desktop app that rents / watches cost / destroys
   pods, and writes the live pod URL to `~/.config/qwen-coder-backend`.
 - **deploy/**: the systemd user service + an env template.

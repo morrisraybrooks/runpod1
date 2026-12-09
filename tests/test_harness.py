@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""
+Regression tests for the Qwen Coder harness. No model needed — the backend
+is stubbed. Run it with the same venv the server uses:
+
+    .venv/bin/python tests/test_harness.py
+
+Prints one line per check and exits non-zero if anything fails.
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FAILED = []
+
+def check(name, ok, detail=""):
+    print(("PASS  " if ok else "FAIL  ") + name + (("  -> " + str(detail)) if not ok else ""))
+    if not ok:
+        FAILED.append(name)
+
+def load(ws, backups):
+    os.environ["QWEN_WORKSPACE"] = str(ws)
+    os.environ["QWEN_BACKUP_DIR"] = str(backups)
+    os.environ["QWEN_TOKEN"] = "testtoken"
+    spec = importlib.util.spec_from_file_location("srv", ROOT / "server.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+def main():
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="qwen-coder-test-"))
+    ws, backups = tmp / "ws", tmp / "backups"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "sub" / "calc.py").write_text(
+        "class Thing:\n    def add(self, a, b):\n        total = a + b\n        return total\n")
+    (ws / "dup.py").write_text("x = 1\ny = 2\nx = 1\n")
+    (ws / "blob.bin").write_bytes(bytes(range(256)) * 4)
+    (ws / "big.py").write_text("\n".join("line %d" % i for i in range(5000)))
+    m = load(ws, backups)
+
+    # ---------------- sandbox
+    try:
+        m.tool_read_file("../../etc/passwd")
+        check("path escape is refused", False, "no exception")
+    except ValueError:
+        check("path escape is refused", True)
+
+    # ---------------- search
+    check("glob finds files", "sub/calc.py" in m.tool_glob("**/*.py"))
+    check("grep returns path:line", "sub/calc.py:2:" in m.tool_grep(r"def add"))
+    check("grep honours glob filter", "(no matches" in m.tool_grep(r"def add", glob="*.txt"))
+
+    # ---------------- reading
+    check("binary files are not dumped", "binary file" in m.tool_read_file("blob.bin"))
+    paged = m.tool_read_file("big.py", 1, 3)
+    check("read_file pages", "lines 1-3 of 5000" in paged and "more lines" in paged)
+    check("read_file caps size", len(m.tool_read_file("big.py")) <= m.READ_MAX_BYTES + 500)
+
+    # ---------------- editing
+    r = m.tool_edit_file("sub/calc.py", "def add(self, a, b):\n    total = a + b", "x")
+    check("wrong indentation gets the exact text back",
+          "different spacing" in r and "    def add(self, a, b):" in r, r)
+    check("edit applies",
+          "replaced 1" in m.tool_edit_file("sub/calc.py", "        return total", "        return int(total)"))
+    check("edited file is correct", "return int(total)" in (ws / "sub" / "calc.py").read_text())
+    check("ambiguous edit is refused", "appears 2 times" in m.tool_edit_file("dup.py", "x = 1", "x = 9"))
+    check("replace_all works", "replaced 2" in m.tool_edit_file("dup.py", "x = 1", "x = 9", replace_all=True))
+    check("edit on a missing file explains", "no such file" in m.tool_edit_file("nope.py", "a", "b"))
+
+    # ---------------- write guard
+    # (a successful edit_file counts as having read the file, so use a file
+    #  this test has not touched yet)
+    (ws / "untouched.txt").write_text("precious\n")
+    check("write_file will not clobber an unread file",
+          "refused" in m.tool_write_file("untouched.txt", "WIPED"))
+    check("the unread file survived", (ws / "untouched.txt").read_text() == "precious\n")
+    m.tool_read_file("untouched.txt")
+    check("write_file works after reading", "wrote" in m.tool_write_file("untouched.txt", "ok\n"))
+    m.tool_read_file("sub/calc.py")
+    m.tool_write_file("sub/calc.py", "v0\n")
+    check("write_file creates new files", "wrote" in m.tool_write_file("brand/new.txt", "hi"))
+
+    # ---------------- backups and undo
+    for i in range(1, 4):
+        m.tool_write_file("sub/calc.py", "v%d\n" % i)
+    check("backups stay out of the workspace",
+          not any(p.name.startswith(".qwen") for p in ws.iterdir()),
+          sorted(p.name for p in ws.iterdir()))
+
+    import asyncio
+    class Req:
+        headers = {"x-token": m.TOKEN}
+        async def json(self): return {}
+    req = Req()
+    class ReqFor(Req):
+        def __init__(self, path): self.path = path
+        async def json(self): return {"path": self.path}
+    calc_req = ReqFor("sub/calc.py")
+    seen = []
+    for _ in range(8):
+        res = asyncio.run(m.undo(calc_req))
+        if not isinstance(res, dict):
+            break
+        seen.append((ws / "sub" / "calc.py").read_text().strip())
+    check("undo steps back through every version",
+          seen[:3] == ["v2", "v1", "v0"], seen)
+    check("undo keeps going back to the untouched original",
+          (ws / "sub" / "calc.py").read_text() ==
+          "class Thing:\n    def add(self, a, b):\n        total = a + b\n        return total\n",
+          (ws / "sub" / "calc.py").read_text())
+    check("undo stops when that file has nothing left",
+          not isinstance(asyncio.run(m.undo(calc_req)), dict))
+    check("bare undo still finds other files' backups",
+          isinstance(asyncio.run(m.undo(req)), dict))
+
+    # ---------------- history compaction
+    msgs = [{"role": "user", "content": "go"}]
+    for i in range(60):
+        msgs.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c%d" % i, "type": "function",
+             "function": {"name": "read_file", "arguments": "{}"}}]})
+        msgs.append({"role": "tool", "tool_call_id": "c%d" % i, "content": "Y" * 9000})
+    out, trimmed = m.compact(msgs, budget=20000)
+    size = sum(m.msg_chars(x) for x in out)
+    ids = set()
+    orphans = []
+    for x in out:
+        for tc in x.get("tool_calls") or []:
+            ids.add(tc.get("id"))
+        if x.get("role") == "tool" and x.get("tool_call_id") not in ids:
+            orphans.append(x.get("tool_call_id"))
+    answered = {x.get("tool_call_id") for x in out if x.get("role") == "tool"}
+    unanswered = [tc["id"] for x in out for tc in (x.get("tool_calls") or [])
+                  if tc["id"] not in answered]
+    check("compaction gets under budget", size <= 20000, size)
+    check("compaction keeps the user's message", any(x.get("role") == "user" for x in out))
+    check("compaction leaves no orphan tool replies", not orphans, orphans)
+    check("compaction leaves no unanswered tool calls", not unanswered, unanswered)
+    check("compaction is a no-op when small", m.compact(msgs[:2])[1] == 0)
+
+    # ---------------- the agent loop
+    from fastapi.testclient import TestClient
+    calls = {"n": 0}
+    def always_tool(messages):
+        calls["n"] += 1
+        yield ("text", "step %d " % calls["n"])
+        yield ("final", {"role": "assistant", "content": "step %d " % calls["n"],
+                         "tool_calls": [{"id": "t%d" % calls["n"], "type": "function",
+                                         "function": {"name": "list_dir",
+                                                      "arguments": '{"path":"."}'}}]})
+    m.stream_completion = always_tool
+    m.MAX_STEPS = 5
+    c = TestClient(m.app)
+    resp = c.post("/api/chat", json={"messages": [{"role": "user", "content": "go"}]},
+                  headers={"x-token": m.TOKEN})
+    kinds = [json.loads(l)["type"] for l in resp.text.strip().splitlines()]
+    check("loop runs tools and streams text", kinds.count("tool") == 5 and "text" in kinds, kinds)
+    check("loop reports hitting the step cap", "limit" in kinds, kinds)
+    check("loop always ends with done", kinds[-1] == "done", kinds)
+
+    def bad_calls(messages):
+        yield ("final", {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "nosuch", "arguments": "{}"}},
+            {"id": "b", "type": "function", "function": {"name": "read_file", "arguments": "{not json"}},
+            {"id": "d", "type": "function", "function": {"name": "read_file", "arguments": '{"bogus":1}'}}]})
+    state = {"n": 0}
+    def once_then_answer(messages):
+        state["n"] += 1
+        if state["n"] == 1:
+            yield from bad_calls(messages)
+        else:
+            yield ("final", {"role": "assistant", "content": "ok"})
+    m.stream_completion = once_then_answer
+    resp = c.post("/api/chat", json={"messages": [{"role": "user", "content": "go"}]},
+                  headers={"x-token": m.TOKEN})
+    results = [json.loads(l)["result"] for l in resp.text.strip().splitlines()
+               if json.loads(l)["type"] == "tool"]
+    check("unknown tool is explained", any("unknown tool" in r for r in results), results)
+    check("bad JSON arguments are explained", any("parse your arguments" in r for r in results), results)
+    check("wrong arguments are explained", any("wrong arguments" in r for r in results), results)
+
+    # ---------------- auth
+    check("no token is rejected", c.get("/api/tree").status_code == 401)
+    check("bad token is rejected", c.get("/api/tree", headers={"x-token": "nope"}).status_code == 401)
+    check("good token is accepted", c.get("/api/tree", headers={"x-token": m.TOKEN}).status_code == 200)
+
+    shutil.rmtree(tmp, ignore_errors=True)
+    print()
+    if FAILED:
+        print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))
+        return 1
+    print("all checks passed")
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

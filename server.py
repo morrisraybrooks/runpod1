@@ -3,9 +3,16 @@
 Qwen Coder — a tiny web-based AI coding tool.
 
 Serves a single web page (chat + file tree + editor) and gives the model
-real tools: list_dir, read_file, write_file, run_bash — all confined to one
-workspace folder on this machine. Talks to a llama.cpp / OpenAI-compatible
-endpoint.
+real tools: list_dir, glob, grep, read_file, edit_file, write_file,
+run_bash — all confined to one workspace folder on this machine. Talks to
+a llama.cpp / OpenAI-compatible endpoint.
+
+Built for small local models, so the harness does the work they are bad at:
+  * edit_file makes surgical search/replace edits (no whole-file rewrites)
+  * write_file refuses to clobber a file the model has not read this turn
+  * every write is backed up first, and /api/undo rolls it back
+  * reads are capped and paged, so one big file cannot eat the context
+  * long histories are compacted instead of overflowing
 
 Config via environment variables (all optional, sensible defaults):
   QWEN_BASE_URL   OpenAI-compatible base, default http://localhost:8080/v1
@@ -13,10 +20,17 @@ Config via environment variables (all optional, sensible defaults):
   QWEN_WORKSPACE  folder the agent may touch, default ./workspace
   QWEN_TOKEN      shared password. If unset, a random one is printed at startup.
   QWEN_PORT       listen port, default 8000
+  QWEN_MAX_STEPS  tool-call iterations per turn, default 40
+  QWEN_CTX_CHARS  history budget before compaction, default 120000
+  QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
 """
 
 import os
+import re
 import json
+import time
+import fnmatch
+import shutil
 import subprocess
 import secrets
 import pathlib
@@ -41,12 +55,32 @@ def current_backend():
     except Exception:
         pass
     return BASE_URL
+
 MODEL     = os.environ.get("QWEN_MODEL", "").strip()
 WORKSPACE = pathlib.Path(os.environ.get("QWEN_WORKSPACE", "./workspace")).resolve()
 TOKEN     = os.environ.get("QWEN_TOKEN", "").strip()
 PORT      = int(os.environ.get("QWEN_PORT", "8000"))
-MAX_STEPS = 12          # safety cap on tool-call iterations per turn
+MAX_STEPS = int(os.environ.get("QWEN_MAX_STEPS", "40"))   # tool-call iterations per turn
+CTX_CHARS = int(os.environ.get("QWEN_CTX_CHARS", "120000"))  # history budget
 BASH_TIMEOUT = 120      # seconds per shell command
+
+READ_MAX_BYTES = 60000  # most a single read_file returns
+TOOL_RESULT_MAX = 20000 # most any tool result puts into the model's context
+GREP_MAX_HITS = 120
+GLOB_MAX_HITS = 300
+
+# Backups live OUTSIDE the workspace on purpose. The workspace is often a real
+# git repo (sometimes a public one) mounted over the network — backup files
+# dropped inside it would show up in git status and could get committed.
+import hashlib
+_ws_key = hashlib.sha1(str(WORKSPACE).encode()).hexdigest()[:10]
+BACKUP_ROOT = pathlib.Path(os.environ.get("QWEN_BACKUP_DIR",
+    os.path.expanduser("~/.cache/qwen-coder/backups"))) / _ws_key
+BACKUP_DIR = BACKUP_ROOT / "undo"   # the undo stack
+REDO_DIR   = BACKUP_ROOT / "redo"   # what undo replaced, so nothing is ever lost
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
+             ".qwen-backups", ".qwen-redo", "dist", "build",
+             ".mypy_cache", ".pytest_cache"}
 
 WORKSPACE.mkdir(parents=True, exist_ok=True)
 if not TOKEN:
@@ -61,6 +95,7 @@ if not MODEL:
     except Exception:
         MODEL = "local-model"
 print(f"Model: {MODEL}  |  Backend: {BASE_URL}  |  Workspace: {WORKSPACE}")
+print(f"Undo backups: {BACKUP_ROOT}")
 
 app = FastAPI()
 
@@ -76,6 +111,80 @@ def check_auth(request: Request):
     if request.headers.get("x-token", "") != TOKEN:
         raise HTTPException(status_code=401, detail="bad or missing token")
 
+BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip",
+               ".gz", ".xz", ".bz2", ".tar", ".7z", ".so", ".o", ".a", ".dylib",
+               ".dll", ".exe", ".bin", ".img", ".wasm", ".pyc", ".class", ".jar",
+               ".mp3", ".mp4", ".wav", ".ogg", ".woff", ".woff2", ".ttf", ".sqlite",
+               ".db", ".pt", ".gguf", ".safetensors", ".npy", ".pickle", ".pkl"}
+TEXT_BYTES = bytes(range(0x20, 0x7f)) + b"\t\n\r\f\b"
+
+def looks_binary(p: pathlib.Path) -> bool:
+    """NUL bytes, a known binary extension, or mostly unprintable bytes."""
+    if p.suffix.lower() in BINARY_EXTS:
+        return True
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4096)
+    except Exception:
+        return False
+    if not head:
+        return False
+    if b"\0" in head:
+        return True
+    try:
+        head.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        pass
+    odd = sum(1 for b in head if b not in TEXT_BYTES)
+    return odd / len(head) > 0.30
+
+def walk_files(root: pathlib.Path):
+    """Every file under root, skipping noisy directories."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            yield pathlib.Path(dirpath) / name
+
+def rel(p: pathlib.Path) -> str:
+    try:
+        return str(p.relative_to(WORKSPACE))
+    except ValueError:
+        return str(p)
+
+def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
+    """Copy p into the undo stack before it is changed. Returns a note."""
+    if not p.is_file():
+        return ""
+    try:
+        dest = (into or BACKUP_DIR) / rel(p)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + "-%03d" % int(now % 1 * 1000)
+        target = dest.with_name(dest.name + "." + stamp)
+        n = 0
+        while target.exists():          # never overwrite an older backup
+            n += 1
+            target = dest.with_name(f"{dest.name}.{stamp}-{n:02d}")
+        shutil.copy2(p, target)
+        return " (previous version backed up)"
+    except Exception as e:
+        return f" (backup failed: {e})"
+
+def backup_versions(relpath: str, into: pathlib.Path = None):
+    """Newest-first list of backup files for one workspace path."""
+    dest = (into or BACKUP_DIR) / relpath
+    if not dest.parent.is_dir():
+        return []
+    hits = [c for c in dest.parent.iterdir()
+            if c.is_file() and c.name.startswith(dest.name + ".")]
+    return sorted(hits, key=lambda c: c.stat().st_mtime, reverse=True)
+
+# Files read during the current turn. write_file will not blindly overwrite
+# a file the model has not looked at — a small model's favourite way to
+# destroy work.
+READ_THIS_TURN = set()
+
 # ------------------------------------------------------------------ tools
 def tool_list_dir(path: str = ".") -> str:
     p = safe_path(path)
@@ -85,24 +194,178 @@ def tool_list_dir(path: str = ".") -> str:
         return f"{path} is a file ({p.stat().st_size} bytes)"
     out = []
     for c in sorted(p.iterdir()):
-        tag = "/" if c.is_dir() else ""
-        out.append(c.name + tag)
+        if c.name in SKIP_DIRS:
+            continue
+        out.append(c.name + ("/" if c.is_dir() else ""))
     return "\n".join(out) if out else "(empty)"
 
-def tool_read_file(path: str) -> str:
+def tool_glob(pattern: str, path: str = ".") -> str:
+    """Find files by name pattern, e.g. '**/*.py' or 'src/*.ts'."""
+    root = safe_path(path)
+    if not root.is_dir():
+        return f"(not a directory: {path})"
+    pat = pattern.lstrip("./")
+    hits = []
+    for f in walk_files(root):
+        r = str(f.relative_to(root))
+        if fnmatch.fnmatch(r, pat) or fnmatch.fnmatch(f.name, pat):
+            hits.append(rel(f))
+            if len(hits) >= GLOB_MAX_HITS:
+                break
+    hits.sort()
+    if not hits:
+        return f"(no files matching {pattern})"
+    note = f"\n(stopped at {GLOB_MAX_HITS} matches)" if len(hits) >= GLOB_MAX_HITS else ""
+    return "\n".join(hits) + note
+
+def tool_grep(pattern: str, path: str = ".", glob: str = "") -> str:
+    """Search file contents for a regular expression. Returns path:line: text."""
+    root = safe_path(path)
+    try:
+        rx = re.compile(pattern)
+    except re.error as e:
+        return f"(bad regular expression: {e})"
+    targets = [root] if root.is_file() else list(walk_files(root))
+    hits = []
+    for f in targets:
+        if glob and not (fnmatch.fnmatch(str(f.relative_to(root)) if root.is_dir() else f.name, glob)
+                         or fnmatch.fnmatch(f.name, glob)):
+            continue
+        if looks_binary(f):
+            continue
+        try:
+            with open(f, "r", errors="replace") as fh:
+                for n, line in enumerate(fh, 1):
+                    if rx.search(line):
+                        hits.append(f"{rel(f)}:{n}: {line.rstrip()[:300]}")
+                        if len(hits) >= GREP_MAX_HITS:
+                            break
+        except Exception:
+            continue
+        if len(hits) >= GREP_MAX_HITS:
+            break
+    if not hits:
+        return f"(no matches for {pattern})"
+    note = f"\n(stopped at {GREP_MAX_HITS} matches — narrow the pattern)" if len(hits) >= GREP_MAX_HITS else ""
+    return "\n".join(hits) + note
+
+def tool_read_file(path: str, offset: int = 0, limit: int = 0) -> str:
+    """Read a text file. offset/limit are line numbers (offset is 1-based)."""
     p = safe_path(path)
     if not p.exists() or not p.is_file():
         return f"(no such file: {path})"
+    if looks_binary(p):
+        return f"({path} looks like a binary file, {p.stat().st_size} bytes — not shown)"
     try:
-        return p.read_text(errors="replace")
+        lines = p.read_text(errors="replace").splitlines(keepends=True)
     except Exception as e:
         return f"(error reading {path}: {e})"
+    total = len(lines)
+    start = max(0, int(offset) - 1) if offset else 0
+    end = start + int(limit) if limit else total
+    chunk = lines[start:end]
+    text = "".join(chunk)
+    truncated = False
+    if len(text) > READ_MAX_BYTES:
+        text = text[:READ_MAX_BYTES]
+        shown = text.count("\n")
+        truncated = True
+    else:
+        shown = len(chunk)
+    head = f"({path}, lines {start+1}-{start+shown} of {total})\n"
+    tail = ""
+    if truncated or start + shown < total:
+        tail = (f"\n(... {total - (start + shown)} more lines. "
+                f"Read them with read_file(path='{path}', offset={start+shown+1}, limit=400), "
+                f"or use grep to find the part you need.)")
+    READ_THIS_TURN.add(str(p))
+    return head + text + tail
+
+def squish(s: str) -> str:
+    """Collapse all runs of whitespace, so indentation stops mattering."""
+    return re.sub(r"\s+", " ", s).strip()
+
+def find_loose(content: str, old_text: str):
+    """If old_text matches the file ignoring whitespace, return the file's own
+    exact text for that span. Returns None if there is no single clear match."""
+    want = squish(old_text)
+    if not want:
+        return None
+    lines = content.splitlines(keepends=True)
+    span = max(1, len(old_text.splitlines()))
+    found = []
+    for width in (span, span + 1, span - 1):
+        if width < 1:
+            continue
+        for i in range(0, len(lines) - width + 1):
+            cand = "".join(lines[i:i + width])
+            if squish(cand) == want:
+                found.append(cand)
+        if found:
+            break
+    if len(found) != 1:
+        return None
+    exact = found[0]
+    return exact if content.count(exact) == 1 else None
+
+def tool_edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
+    """Replace old_text with new_text in one file. old_text must appear exactly once."""
+    p = safe_path(path)
+    if not p.is_file():
+        return f"(no such file: {path} — use write_file to create it)"
+    try:
+        content = p.read_text(errors="replace")
+    except Exception as e:
+        return f"(error reading {path}: {e})"
+    if old_text == "":
+        return "(old_text is empty — give the exact text you want replaced)"
+    count = content.count(old_text)
+    if count == 0:
+        # Most misses are whitespace: the model retyped the code instead of
+        # copying it. Find the real text and hand it back verbatim.
+        exact = find_loose(content, old_text)
+        if exact is not None:
+            return ("(old_text not found, but the same code IS in the file with different "
+                    "spacing. Call edit_file again with old_text set to exactly this, "
+                    "character for character:\n-----\n" + exact + "\n-----)")
+        hint = ""
+        first = old_text.strip().splitlines()[0].strip() if old_text.strip() else ""
+        if first:
+            squished = squish(first)
+            near = [f"  line {n}: {l.rstrip()[:200]}"
+                    for n, l in enumerate(content.splitlines(), 1)
+                    if first in l or (squished and squished in squish(l))][:5]
+            if near:
+                hint = "\nLines that look close:\n" + "\n".join(near)
+        return (f"(old_text not found in {path}. Read the file again and copy the exact "
+                f"text, including indentation.{hint})")
+    if count > 1 and not replace_all:
+        return (f"(old_text appears {count} times in {path}. Include more surrounding "
+                f"lines to make it unique, or pass replace_all=true.)")
+    note = backup(p)
+    if replace_all:
+        content = content.replace(old_text, new_text)
+        done = f"replaced {count} occurrences"
+    else:
+        content = content.replace(old_text, new_text, 1)
+        done = "replaced 1 occurrence"
+    p.write_text(content)
+    READ_THIS_TURN.add(str(p))
+    return f"edited {path}: {done}{note}"
 
 def tool_write_file(path: str, content: str) -> str:
+    """Create a file, or fully replace one that has already been read."""
     p = safe_path(path)
+    if p.is_file() and str(p) not in READ_THIS_TURN:
+        size = p.stat().st_size
+        return (f"(refused: {path} already exists ({size} bytes) and you have not read it "
+                f"this turn. Read it first, then use edit_file for a targeted change — "
+                f"write_file would throw away whatever is in there.)")
+    note = backup(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content)
-    return f"wrote {len(content)} bytes to {path}"
+    READ_THIS_TURN.add(str(p))
+    return f"wrote {len(content)} bytes to {path}{note}"
 
 def tool_run_bash(command: str) -> str:
     try:
@@ -111,7 +374,8 @@ def tool_run_bash(command: str) -> str:
             capture_output=True, text=True, timeout=BASH_TIMEOUT,
         )
         out = (r.stdout or "") + (r.stderr or "")
-        out = out[-8000:] if len(out) > 8000 else out
+        if len(out) > 8000:
+            out = out[:2000] + "\n(... middle trimmed ...)\n" + out[-6000:]
         return f"(exit {r.returncode})\n{out}" if out else f"(exit {r.returncode}, no output)"
     except subprocess.TimeoutExpired:
         return f"(command timed out after {BASH_TIMEOUT}s)"
@@ -120,7 +384,10 @@ def tool_run_bash(command: str) -> str:
 
 TOOLS = {
     "list_dir":   tool_list_dir,
+    "glob":       tool_glob,
+    "grep":       tool_grep,
     "read_file":  tool_read_file,
+    "edit_file":  tool_edit_file,
     "write_file": tool_write_file,
     "run_bash":   tool_run_bash,
 }
@@ -131,11 +398,40 @@ TOOL_SCHEMA = [
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "relative path, default '.'"}}}}},
     {"type": "function", "function": {
-        "name": "read_file", "description": "Read a text file's full contents.",
+        "name": "glob",
+        "description": "Find files by name pattern, e.g. '**/*.py'. Use this instead of guessing paths.",
         "parameters": {"type": "object", "properties": {
-            "path": {"type": "string"}}, "required": ["path"]}}},
+            "pattern": {"type": "string", "description": "e.g. '**/*.py' or 'test_*.c'"},
+            "path": {"type": "string", "description": "directory to search, default '.'"}},
+            "required": ["pattern"]}}},
     {"type": "function", "function": {
-        "name": "write_file", "description": "Create or overwrite a file with content.",
+        "name": "grep",
+        "description": "Search file contents with a regular expression. Returns path:line: text. The fastest way to find where something is defined or used.",
+        "parameters": {"type": "object", "properties": {
+            "pattern": {"type": "string", "description": "regular expression"},
+            "path": {"type": "string", "description": "file or directory, default '.'"},
+            "glob": {"type": "string", "description": "only search files matching this, e.g. '*.py'"}},
+            "required": ["pattern"]}}},
+    {"type": "function", "function": {
+        "name": "read_file",
+        "description": "Read a text file. Large files come back in pages — use offset and limit, or grep first.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "offset": {"type": "integer", "description": "first line to read, 1-based"},
+            "limit": {"type": "integer", "description": "how many lines to read"}},
+            "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "edit_file",
+        "description": "Change part of a file: replace old_text with new_text. PREFER THIS over write_file for any existing file. old_text must match the file exactly (copy it from read_file, including indentation) and appear exactly once.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+            "old_text": {"type": "string", "description": "exact text to replace, with enough context to be unique"},
+            "new_text": {"type": "string", "description": "text to put in its place; empty string deletes it"},
+            "replace_all": {"type": "boolean", "description": "replace every occurrence instead of requiring uniqueness"}},
+            "required": ["path", "old_text", "new_text"]}}},
+    {"type": "function", "function": {
+        "name": "write_file",
+        "description": "Create a new file, or completely rewrite one you have already read this turn. For changing existing code use edit_file instead.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"]}}},
@@ -146,21 +442,114 @@ TOOL_SCHEMA = [
 ]
 
 SYSTEM_PROMPT = (
-    "You are a coding assistant working inside a sandboxed workspace folder. "
-    "You can list, read and write files and run shell commands using the provided tools. "
-    "Always inspect files before editing them. Make small, clear changes and explain what you did. "
+    "You are a coding assistant working inside a sandboxed workspace folder.\n"
+    "\n"
+    "How to work:\n"
+    "- Find things with glob and grep before reading files. Do not guess paths.\n"
+    "- Read a file before you change it.\n"
+    "- Change existing files with edit_file (search and replace). Never rewrite a whole "
+    "file with write_file unless you are creating it — rewriting loses code.\n"
+    "- Copy old_text for edit_file exactly as read_file showed it, including indentation, "
+    "and include enough surrounding lines that it appears only once.\n"
+    "- Check your work: run the tests, the build, or the file itself with run_bash.\n"
+    "- Make small, clear changes and say what you did.\n"
+    "- If a tool returns an error, read it and fix your call. Do not repeat the same "
+    "failing call.\n"
+    "\n"
     "Prefer short, plain answers."
 )
+
+# ------------------------------------------------------------------ history
+def msg_chars(m) -> int:
+    return len(json.dumps(m, ensure_ascii=False)) if not isinstance(m, str) else len(m)
+
+def compact(messages, budget=None):
+    """Keep the conversation under a character budget by trimming the oldest
+    tool results first. Recent turns and all user messages stay intact."""
+    budget = budget or CTX_CHARS
+    total = sum(msg_chars(m) for m in messages)
+    if total <= budget:
+        return messages, 0
+    out = [dict(m) if isinstance(m, dict) else m for m in messages]
+    keep_tail = 10          # never touch the last few messages
+    trimmed = 0
+    for i, m in enumerate(out):
+        if total <= budget:
+            break
+        if i >= len(out) - keep_tail:
+            break
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") != "tool":
+            continue
+        body = m.get("content") or ""
+        if len(body) <= 200:
+            continue
+        before = msg_chars(m)
+        m["content"] = body[:200] + f"\n(... {len(body)-200} characters trimmed to save context ...)"
+        total -= before - msg_chars(m)
+        trimmed += 1
+    if total > budget:
+        # Still too big: drop the oldest assistant/tool exchanges outside the
+        # tail. An assistant message and the tool replies it asked for go
+        # together — an orphan tool reply breaks the OpenAI message format.
+        drop_ids = set()
+        drop_at = set()
+        for i, m in enumerate(out):
+            if total <= budget or i >= len(out) - keep_tail:
+                break
+            if not isinstance(m, dict) or m.get("role") not in ("assistant", "tool"):
+                continue
+            if m.get("role") == "tool" and m.get("tool_call_id") not in drop_ids:
+                # only drop a tool reply alongside its assistant message
+                continue
+            drop_at.add(i)
+            total -= msg_chars(m)
+            trimmed += 1
+            for tc in m.get("tool_calls") or []:
+                drop_ids.add(tc.get("id"))
+        # second sweep: tool replies whose assistant message just went away
+        for i, m in enumerate(out):
+            if i in drop_at or i >= len(out) - keep_tail:
+                continue
+            if (isinstance(m, dict) and m.get("role") == "tool"
+                    and m.get("tool_call_id") in drop_ids):
+                drop_at.add(i)
+                total -= msg_chars(m)
+                trimmed += 1
+        out = [m for i, m in enumerate(out) if i not in drop_at]
+    if total > budget:
+        # Last resort: the protected tail itself is too big. Shrink its tool
+        # results too, newest one left alone so the model can still see it.
+        tool_idx = [i for i, m in enumerate(out)
+                    if isinstance(m, dict) and m.get("role") == "tool"]
+        for i in tool_idx[:-1]:
+            if total <= budget:
+                break
+            m = out[i]
+            body = m.get("content") or ""
+            if len(body) <= 2000:
+                continue
+            before = msg_chars(m)
+            m["content"] = body[:2000] + f"\n(... {len(body)-2000} characters trimmed ...)"
+            total -= before - msg_chars(m)
+            trimmed += 1
+    return out, trimmed
 
 # ------------------------------------------------------------------ routes
 @app.get("/", response_class=HTMLResponse)
 def index():
     return pathlib.Path(__file__).with_name("index.html").read_text()
 
+@app.get("/favicon.ico")
+def favicon():
+    return PlainTextResponse("", status_code=204)
+
 @app.get("/api/config")
 def config(request: Request):
     check_auth(request)
-    return {"model": MODEL, "workspace": str(WORKSPACE), "backend": current_backend()}
+    return {"model": MODEL, "workspace": str(WORKSPACE), "backend": current_backend(),
+            "max_steps": MAX_STEPS}
 
 @app.get("/api/tree")
 def tree(request: Request, path: str = "."):
@@ -174,7 +563,10 @@ def tree(request: Request, path: str = "."):
 def get_file(request: Request, path: str):
     check_auth(request)
     try:
-        return PlainTextResponse(tool_read_file(path))
+        p = safe_path(path)
+        if not p.is_file():
+            return PlainTextResponse(f"(no such file: {path})")
+        return PlainTextResponse(p.read_text(errors="replace"))
     except Exception as e:
         raise HTTPException(400, str(e))
 
@@ -183,9 +575,68 @@ async def put_file(request: Request):
     check_auth(request)
     body = await request.json()
     try:
-        return PlainTextResponse(tool_write_file(body["path"], body.get("content", "")))
+        p = safe_path(body["path"])
+        note = backup(p)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body.get("content", ""))
+        return PlainTextResponse(f"saved {body['path']}{note}")
     except Exception as e:
         raise HTTPException(400, str(e))
+
+@app.get("/api/backups")
+def list_backups(request: Request):
+    """Everything that can be rolled back, newest first."""
+    check_auth(request)
+    items = []
+    if BACKUP_DIR.is_dir():
+        for f in walk_files(BACKUP_DIR):
+            m = re.match(r"^(.*)\.(\d{8}-\d{6}(?:-\d{3})?(?:-\d{2})?)$", f.name)
+            if not m:
+                continue
+            try:
+                orig = str(f.relative_to(BACKUP_DIR).parent / m.group(1))
+            except ValueError:
+                continue
+            orig = orig[2:] if orig.startswith("./") else orig
+            items.append({"path": orig, "when": m.group(2),
+                          "mtime": f.stat().st_mtime, "bytes": f.stat().st_size})
+    items.sort(key=lambda i: i["mtime"], reverse=True)
+    return {"backups": items[:200]}
+
+@app.post("/api/undo")
+async def undo(request: Request):
+    """Restore the newest backup of one path, or of the most recent write."""
+    check_auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    target = (body or {}).get("path")
+    if not target:
+        listed = list_backups(request)["backups"]
+        if not listed:
+            return JSONResponse({"ok": False, "detail": "nothing to undo"}, 400)
+        target = listed[0]["path"]
+    try:
+        p = safe_path(target)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "detail": str(e)}, 400)
+    versions = backup_versions(target)
+    if not versions:
+        return JSONResponse({"ok": False, "detail": f"no backup for {target}"}, 400)
+    newest = versions[0]
+    # Keep what we are about to replace, but in the redo pile — not the undo
+    # stack, or the next undo would just put it back and we would ping-pong.
+    backup(p, into=REDO_DIR)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(newest, p)
+    try:
+        newest.unlink()           # pop it, so undo again steps further back
+    except Exception:
+        pass
+    left = len(backup_versions(target))
+    return {"ok": True, "path": target, "restored_from": newest.name,
+            "steps_left": left}
 
 def stream_completion(messages):
     """Stream one model turn. Yields ('text', delta) as tokens arrive, then
@@ -267,9 +718,16 @@ async def chat(request: Request):
                 pass
 
     def gen():
+        READ_THIS_TURN.clear()
         messages = [{"role": "system", "content": sysprompt}] + history
+        steps = 0
         try:
-            for _ in range(MAX_STEPS):
+            while steps < MAX_STEPS:
+                steps += 1
+                messages, trimmed = compact(messages)
+                if trimmed:
+                    yield json.dumps({"type": "note",
+                        "note": f"trimmed {trimmed} old tool results to free context"}) + "\n"
                 final = None
                 for kind, data in stream_completion(messages):
                     if kind == "text":
@@ -284,17 +742,35 @@ async def chat(request: Request):
                     fn = call["function"]["name"]
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
-                    except Exception:
-                        args = {}
-                    try:
-                        result = TOOLS[fn](**args) if fn in TOOLS else f"(unknown tool {fn})"
                     except Exception as e:
-                        result = f"(tool error: {e})"
+                        args = {}
+                        bad = f"(could not parse your arguments as JSON: {e})"
+                    else:
+                        bad = None
+                    if bad:
+                        result = bad
+                    elif fn not in TOOLS:
+                        result = (f"(unknown tool {fn}. Available: "
+                                  + ", ".join(TOOLS) + ")")
+                    else:
+                        try:
+                            result = TOOLS[fn](**args)
+                        except TypeError as e:
+                            result = f"(wrong arguments for {fn}: {e})"
+                        except Exception as e:
+                            result = f"(tool error: {e})"
+                    if len(result) > TOOL_RESULT_MAX:
+                        result = result[:TOOL_RESULT_MAX] + "\n(... result truncated ...)"
                     yield json.dumps({"type": "tool", "tool": fn, "args": args,
-                                      "result": result[:4000]}) + "\n"
+                                      "result": result[:4000], "step": steps}) + "\n"
                     messages.append({"role": "tool",
                                      "tool_call_id": call.get("id", ""),
                                      "content": result})
+            else:
+                # loop ran out of steps rather than finishing
+                yield json.dumps({"type": "limit", "steps": MAX_STEPS,
+                    "note": (f"Stopped after {MAX_STEPS} tool calls. The work may be "
+                             f"unfinished — press Continue to let it carry on.")}) + "\n"
             yield json.dumps({"type": "done", "messages": messages[1:]}) + "\n"
         except Exception as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"

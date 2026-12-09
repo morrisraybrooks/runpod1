@@ -69,6 +69,7 @@
       <textarea id="editor" placeholder="Open a file from the list, or ask the agent to create one."></textarea>
       <div class="bar">
         <button class="ghost" onclick="showDiff()">🔀 Git diff</button>
+        <button class="ghost" onclick="undoLast()">↩ Undo write</button>
         <span class="sp"></span>
         <button onclick="saveFile()">💾 Save file</button></div>
     </div>
@@ -80,6 +81,7 @@
     <div id="composer">
       <input id="input" placeholder="Ask the agent to build or change something…"
              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
+      <button id="contBtn" class="ghost" style="display:none" onclick="continueRun()">▶ Continue</button>
       <button id="sendBtn" onclick="send()">Send</button>
     </div>
   </div>
@@ -136,6 +138,25 @@ async function saveFile(){
     body: JSON.stringify({path:curFile, content:document.getElementById("editor").value})});
   setStatus("Saved "+curFile);
 }
+async function undoLast(){
+  const r = await fetch("/api/backups", {headers:H()});
+  if(r.status===401){ badToken(); return; }
+  const list = (await r.json()).backups || [];
+  if(!list.length){ setStatus("Nothing to undo."); return; }
+  const top = list[0];
+  if(!confirm("Undo the last write to:\n\n"+top.path+"\n\nIt goes back to the version saved at "+top.when+".")) return;
+  const u = await fetch("/api/undo", {method:"POST", headers:H(), body:JSON.stringify({})});
+  const res = await u.json();
+  if(res.ok){
+    bubble("↩ Restored "+res.path+" from "+res.restored_from+"\n("+res.steps_left+" more undo step(s) available for that file)","tool");
+    if(curFile===res.path) openFile(curFile);
+    refreshTree();
+    setStatus("Undone: "+res.path);
+  } else {
+    setStatus("Undo failed: "+(res.detail||"unknown"));
+  }
+}
+
 async function showDiff(){
   setStatus("Getting git diff…");
   const r = await fetch("/api/gitdiff", {headers:H()});
@@ -159,7 +180,19 @@ async function send(){
   if(!text) return;
   inp.value=""; bubble(text,"user");
   history.push({role:"user", content:text});
+  await run();
+}
+
+function continueRun(){
+  document.getElementById("contBtn").style.display="none";
+  bubble("continue","user");
+  history.push({role:"user", content:"Continue where you left off. Do not start over."});
+  run();
+}
+
+async function run(){
   const btn=document.getElementById("sendBtn"); btn.disabled=true; setStatus("Thinking…");
+  document.getElementById("contBtn").style.display="none";
   let botBubble=null;                       // current streaming reply bubble
   try{
     const r = await fetch("/api/chat", {method:"POST", headers:H(),
@@ -183,8 +216,14 @@ async function send(){
           botBubble.scrollIntoView({block:"end"});
         } else if(ev.type==="tool"){
           botBubble = null;                 // next text starts a fresh bubble
-          bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args)+"\n"+(ev.result||"").slice(0,1200),"tool");
-          setStatus("Running "+ev.tool+"…");
+          bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args).slice(0,400)+"\n"+(ev.result||"").slice(0,1200),"tool");
+          setStatus("Step "+(ev.step||"?")+": "+ev.tool+"…");
+        } else if(ev.type==="note"){
+          setStatus("ℹ "+ev.note);
+        } else if(ev.type==="limit"){
+          botBubble = null;
+          bubble("⏸ "+ev.note,"tool");
+          document.getElementById("contBtn").style.display="";
         } else if(ev.type==="done"){
           history = ev.messages;            // keep full tool context
           refreshTree();                    // files may have changed
