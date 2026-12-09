@@ -47,6 +47,15 @@
 </style>
 </head>
 <body>
+<div id="login" style="position:fixed;inset:0;background:#14171c;z-index:999;display:none;align-items:center;justify-content:center;flex-direction:column;gap:18px;">
+  <div style="font-size:30px;color:var(--accent);font-weight:800;">Qwen Coder</div>
+  <div style="color:var(--muted);font-size:20px;">Enter your login token</div>
+  <input id="loginToken" type="password" placeholder="token"
+    style="font-size:22px;padding:14px 18px;width:320px;border-radius:12px;border:1px solid #333a47;background:#1b1f27;color:#eef1f6;"
+    onkeydown="if(event.key==='Enter')doLogin();">
+  <button onclick="doLogin()" style="font-size:20px;padding:12px 26px;border:0;border-radius:12px;background:var(--accent);color:#1a1a1a;font-weight:700;cursor:pointer;">Log in</button>
+  <div id="loginErr" style="color:#ff8a8a;min-height:22px;font-size:17px;"></div>
+</div>
 <div id="app">
   <div id="left">
     <div class="bar">
@@ -77,7 +86,18 @@
 </div>
 <script>
 let TOKEN = localStorage.getItem("qc_token") || "";
-if (!TOKEN) { TOKEN = prompt("Login token:") || ""; localStorage.setItem("qc_token", TOKEN); }
+function showLogin(msg){
+  document.getElementById("loginErr").textContent = msg || "";
+  document.getElementById("login").style.display = "flex";
+  const i = document.getElementById("loginToken"); i.value = ""; i.focus();
+}
+function doLogin(){
+  const v = document.getElementById("loginToken").value.trim();
+  if(!v) return;
+  TOKEN = v; localStorage.setItem("qc_token", TOKEN);
+  document.getElementById("login").style.display = "none";
+  init();
+}
 let history = [];      // OpenAI-format messages (no system)
 let curFile = null;
 
@@ -124,7 +144,7 @@ async function showDiff(){
   bubble("🔀 Git diff (review before committing):\n\n"+text, "tool");
   setStatus("");
 }
-function badToken(){ localStorage.removeItem("qc_token"); alert("Bad token — reload to re-enter."); }
+function badToken(){ localStorage.removeItem("qc_token"); TOKEN=""; showLogin("Bad token — try again."); }
 function setStatus(s){ document.getElementById("status").textContent = s; }
 
 function bubble(text, cls){
@@ -177,9 +197,12 @@ async function send(){
   finally{ btn.disabled=false; setStatus(""); }
 }
 
-refreshTree();
-fetch("/api/config",{headers:H()}).then(r=>r.json())
-  .then(c=>setStatus("Model: "+c.model)).catch(()=>{});
+function init(){
+  refreshTree();
+  fetch("/api/config",{headers:H()}).then(r=>r.json())
+    .then(c=>setStatus("Model: "+c.model)).catch(()=>{});
+}
+if(TOKEN){ init(); } else { showLogin(); }
 </script>
 </body>
 </html>

@@ -26,6 +26,21 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Str
 
 # ------------------------------------------------------------------ config
 BASE_URL  = os.environ.get("QWEN_BASE_URL", "http://localhost:8080/v1").rstrip("/")
+# A file the monitor app rewrites with the live pod's /v1 URL. When present
+# and non-empty it WINS over QWEN_BASE_URL and is re-read on every request, so
+# the tool follows whatever pod is currently up with nothing to restart.
+BACKEND_FILE = os.environ.get("QWEN_BACKEND_FILE",
+    os.path.expanduser("~/.config/qwen-coder-backend"))
+
+def current_backend():
+    try:
+        with open(BACKEND_FILE) as f:
+            u = f.read().strip()
+            if u:
+                return u.rstrip("/")
+    except Exception:
+        pass
+    return BASE_URL
 MODEL     = os.environ.get("QWEN_MODEL", "").strip()
 WORKSPACE = pathlib.Path(os.environ.get("QWEN_WORKSPACE", "./workspace")).resolve()
 TOKEN     = os.environ.get("QWEN_TOKEN", "").strip()
@@ -41,7 +56,7 @@ if not TOKEN:
 if not MODEL:
     # try to learn the model id from the server
     try:
-        r = requests.get(f"{BASE_URL}/models", timeout=10)
+        r = requests.get(f"{current_backend()}/models", timeout=10)
         MODEL = r.json()["data"][0]["id"]
     except Exception:
         MODEL = "local-model"
@@ -145,7 +160,7 @@ def index():
 @app.get("/api/config")
 def config(request: Request):
     check_auth(request)
-    return {"model": MODEL, "workspace": str(WORKSPACE)}
+    return {"model": MODEL, "workspace": str(WORKSPACE), "backend": current_backend()}
 
 @app.get("/api/tree")
 def tree(request: Request, path: str = "."):
@@ -177,7 +192,7 @@ def stream_completion(messages):
     one final ('final', assistant_message) with content + any tool_calls."""
     payload = {"model": MODEL, "messages": messages, "tools": TOOL_SCHEMA,
                "temperature": 0.3, "stream": True}
-    r = requests.post(f"{BASE_URL}/chat/completions", json=payload,
+    r = requests.post(f"{current_backend()}/chat/completions", json=payload,
                       stream=True, timeout=600)
     r.raise_for_status()
     parts = []
