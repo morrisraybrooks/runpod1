@@ -87,14 +87,38 @@ if not TOKEN:
     TOKEN = secrets.token_urlsafe(12)
     print(f"\n*** No QWEN_TOKEN set. Your login token is:  {TOKEN}\n")
 
-if not MODEL:
-    # try to learn the model id from the server
+_model_cache = {}   # backend url -> model id
+
+def current_model():
+    """The model id for whichever pod is up right now.
+
+    QWEN_MODEL wins if set. Otherwise ask the backend, and cache per backend
+    URL — the pod can change under us at any time, and asking once at startup
+    meant the name was stuck at a placeholder whenever the tool started before
+    the pod did.
+    """
+    if MODEL:
+        return MODEL
+    url = current_backend()
+    if url in _model_cache:
+        return _model_cache[url]
+    name = None
     try:
-        r = requests.get(f"{current_backend()}/models", timeout=10)
-        MODEL = r.json()["data"][0]["id"]
+        r = requests.get(f"{url}/models", timeout=10)
+        data = r.json()
+        # llama.cpp / OpenAI say {"data":[...]}, some proxies say {"models":[...]}
+        items = data.get("data") or data.get("models") or []
+        if items:
+            first = items[0]
+            name = first.get("id") or first.get("model") or first.get("name")
     except Exception:
-        MODEL = "local-model"
-print(f"Model: {MODEL}  |  Backend: {BASE_URL}  |  Workspace: {WORKSPACE}")
+        name = None
+    if name:
+        _model_cache[url] = name        # only cache a real answer
+        return name
+    return "local-model"                # placeholder; try again next request
+
+print(f"Model: {current_model()}  |  Backend: {current_backend()}  |  Workspace: {WORKSPACE}")
 print(f"Undo backups: {BACKUP_ROOT}")
 
 app = FastAPI()
@@ -199,16 +223,34 @@ def tool_list_dir(path: str = ".") -> str:
         out.append(c.name + ("/" if c.is_dir() else ""))
     return "\n".join(out) if out else "(empty)"
 
+def glob_variants(pattern: str):
+    """Patterns to try for one glob. fnmatch has no idea what '**' means, and
+    in real glob syntax '**/' also matches ZERO directories — so 'src/**/*.py'
+    has to find 'src/a.py' as well as 'src/deep/a.py'."""
+    pats = [pattern]
+    cur = pattern
+    while "**/" in cur:
+        cur = cur.replace("**/", "", 1)
+        pats.append(cur)
+    # a bare '**' anywhere behaves like '*' for fnmatch's purposes
+    pats += [p.replace("**", "*") for p in list(pats)]
+    out = []
+    for p in pats:
+        p = p.lstrip("./") or "*"
+        if p not in out:
+            out.append(p)
+    return out
+
 def tool_glob(pattern: str, path: str = ".") -> str:
     """Find files by name pattern, e.g. '**/*.py' or 'src/*.ts'."""
     root = safe_path(path)
     if not root.is_dir():
         return f"(not a directory: {path})"
-    pat = pattern.lstrip("./")
+    pats = glob_variants(pattern)
     hits = []
     for f in walk_files(root):
         r = str(f.relative_to(root))
-        if fnmatch.fnmatch(r, pat) or fnmatch.fnmatch(f.name, pat):
+        if any(fnmatch.fnmatch(r, p) or fnmatch.fnmatch(f.name, p) for p in pats):
             hits.append(rel(f))
             if len(hits) >= GLOB_MAX_HITS:
                 break
@@ -228,9 +270,11 @@ def tool_grep(pattern: str, path: str = ".", glob: str = "") -> str:
     targets = [root] if root.is_file() else list(walk_files(root))
     hits = []
     for f in targets:
-        if glob and not (fnmatch.fnmatch(str(f.relative_to(root)) if root.is_dir() else f.name, glob)
-                         or fnmatch.fnmatch(f.name, glob)):
-            continue
+        if glob:
+            r = str(f.relative_to(root)) if root.is_dir() else f.name
+            if not any(fnmatch.fnmatch(r, p) or fnmatch.fnmatch(f.name, p)
+                       for p in glob_variants(glob)):
+                continue
         if looks_binary(f):
             continue
         try:
@@ -548,8 +592,8 @@ def favicon():
 @app.get("/api/config")
 def config(request: Request):
     check_auth(request)
-    return {"model": MODEL, "workspace": str(WORKSPACE), "backend": current_backend(),
-            "max_steps": MAX_STEPS}
+    return {"model": current_model(), "workspace": str(WORKSPACE),
+            "backend": current_backend(), "max_steps": MAX_STEPS}
 
 @app.get("/api/tree")
 def tree(request: Request, path: str = "."):
@@ -641,7 +685,7 @@ async def undo(request: Request):
 def stream_completion(messages):
     """Stream one model turn. Yields ('text', delta) as tokens arrive, then
     one final ('final', assistant_message) with content + any tool_calls."""
-    payload = {"model": MODEL, "messages": messages, "tools": TOOL_SCHEMA,
+    payload = {"model": current_model(), "messages": messages, "tools": TOOL_SCHEMA,
                "temperature": 0.3, "stream": True}
     r = requests.post(f"{current_backend()}/chat/completions", json=payload,
                       stream=True, timeout=600)

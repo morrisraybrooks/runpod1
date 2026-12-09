@@ -54,6 +54,19 @@ def main():
     check("glob finds files", "sub/calc.py" in m.tool_glob("**/*.py"))
     check("grep returns path:line", "sub/calc.py:2:" in m.tool_grep(r"def add"))
     check("grep honours glob filter", "(no matches" in m.tool_grep(r"def add", glob="*.txt"))
+    check("grep glob matches nested files", "calc.py" in m.tool_grep(r"def add", glob="*.py"))
+
+    # '**/' must match zero directories too, or 'sub/**/*.py' misses sub/calc.py
+    check("glob **/ matches zero directories",
+          "sub/calc.py" in m.tool_glob("sub/**/*.py"), m.tool_glob("sub/**/*.py"))
+    check("glob with a leading folder works",
+          "sub/calc.py" in m.tool_glob("sub/*.py"), m.tool_glob("sub/*.py"))
+    (ws / "sub" / "deep").mkdir(exist_ok=True)
+    (ws / "sub" / "deep" / "inner.py").write_text("# deep\n")
+    deep = m.tool_glob("sub/**/*.py")
+    check("glob **/ still matches real subdirectories",
+          "sub/deep/inner.py" in deep and "sub/calc.py" in deep, deep)
+    check("glob by bare filename works", "sub/calc.py" in m.tool_glob("calc.py"))
 
     # ---------------- reading
     check("binary files are not dumped", "binary file" in m.tool_read_file("blob.bin"))
@@ -183,6 +196,35 @@ def main():
     check("unknown tool is explained", any("unknown tool" in r for r in results), results)
     check("bad JSON arguments are explained", any("parse your arguments" in r for r in results), results)
     check("wrong arguments are explained", any("wrong arguments" in r for r in results), results)
+
+    # ---------------- the model id follows whichever pod is up
+    m._model_cache.clear()
+    m.MODEL = ""
+    backends = {"http://pod-a/v1": {"data": [{"id": "model-a"}]},
+                "http://pod-b/v1": {"models": [{"name": "model-b"}]},
+                "http://pod-dead/v1": None}
+    state = {"url": "http://pod-a/v1"}
+    m.current_backend = lambda: state["url"]
+    class FakeResp:
+        def __init__(self, payload): self.payload = payload
+        def json(self):
+            if self.payload is None:
+                raise ValueError("no json")
+            return self.payload
+    m.requests.get = lambda url, timeout=10: FakeResp(backends[url.rsplit("/models", 1)[0]])
+    check("model id read from an OpenAI-shaped /models", m.current_model() == "model-a")
+    state["url"] = "http://pod-b/v1"
+    check("model id read from a {'models':[...]} proxy", m.current_model() == "model-b",
+          m.current_model())
+    state["url"] = "http://pod-dead/v1"
+    check("unreachable backend falls back to a placeholder",
+          m.current_model() == "local-model")
+    check("a failed lookup is not cached", "http://pod-dead/v1" not in m._model_cache)
+    state["url"] = "http://pod-a/v1"
+    check("model id follows the pod back", m.current_model() == "model-a")
+    m.MODEL = "forced"
+    check("QWEN_MODEL overrides everything", m.current_model() == "forced")
+    m.MODEL = ""
 
     # ---------------- auth
     check("no token is rejected", c.get("/api/tree").status_code == 401)
