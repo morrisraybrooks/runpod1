@@ -62,6 +62,7 @@ TOKEN     = os.environ.get("QWEN_TOKEN", "").strip()
 PORT      = int(os.environ.get("QWEN_PORT", "8000"))
 MAX_STEPS = int(os.environ.get("QWEN_MAX_STEPS", "40"))   # tool-call iterations per turn
 CTX_CHARS = int(os.environ.get("QWEN_CTX_CHARS", "120000"))  # history budget
+MAX_NUDGES = 2          # retries when a turn is all thinking and no answer
 BASH_TIMEOUT = 120      # seconds per shell command
 
 READ_MAX_BYTES = 60000  # most a single read_file returns
@@ -691,6 +692,7 @@ def stream_completion(messages):
                       stream=True, timeout=600)
     r.raise_for_status()
     parts = []
+    thought = []
     tcs = {}   # index -> {id, name, args}
     for raw in r.iter_lines():
         if not raw:
@@ -709,6 +711,13 @@ def stream_completion(messages):
         if delta.get("content"):
             parts.append(delta["content"])
             yield ("text", delta["content"])
+        # Reasoning models stream their thinking in a separate field. Without
+        # this the tool looks frozen for minutes while the model is in fact
+        # working, and a turn spent entirely thinking arrives looking empty.
+        think = delta.get("reasoning_content") or delta.get("reasoning")
+        if think:
+            thought.append(think)
+            yield ("thinking", think)
         for tc in delta.get("tool_calls") or []:
             idx = tc.get("index", 0)
             slot = tcs.setdefault(idx, {"id": "", "name": "", "args": ""})
@@ -720,6 +729,9 @@ def stream_completion(messages):
             if fn.get("arguments"):
                 slot["args"] += fn["arguments"]
     msg = {"role": "assistant", "content": "".join(parts)}
+    # Thinking is for the human, not for the history: sending it back confuses
+    # the template and wastes context.
+    msg["_thought_chars"] = len("".join(thought))
     if tcs:
         msg["tool_calls"] = [
             {"id": v["id"] or f"call_{i}", "type": "function",
@@ -765,6 +777,7 @@ async def chat(request: Request):
         READ_THIS_TURN.clear()
         messages = [{"role": "system", "content": sysprompt}] + history
         steps = 0
+        nudges = 0
         try:
             while steps < MAX_STEPS:
                 steps += 1
@@ -776,10 +789,30 @@ async def chat(request: Request):
                 for kind, data in stream_completion(messages):
                     if kind == "text":
                         yield json.dumps({"type": "text", "delta": data}) + "\n"
+                    elif kind == "thinking":
+                        yield json.dumps({"type": "thinking", "delta": data}) + "\n"
                     else:
                         final = data
-                messages.append(final)
+                thought_chars = final.pop("_thought_chars", 0)
                 calls = final.get("tool_calls") or []
+                if not calls and not (final.get("content") or "").strip():
+                    # The model spent the whole turn thinking and never
+                    # answered. Silently calling that "done" is how you end up
+                    # staring at an empty screen after five minutes.
+                    nudges += 1
+                    yield json.dumps({"type": "stalled", "thought_chars": thought_chars,
+                        "attempt": nudges,
+                        "note": (f"The model thought for {thought_chars} characters but gave "
+                                 f"no answer and called no tool." +
+                                 (" Asking it again." if nudges <= MAX_NUDGES
+                                  else " Giving up on this turn."))}) + "\n"
+                    if nudges > MAX_NUDGES:
+                        break
+                    messages.append({"role": "user", "content":
+                        "You stopped after thinking without answering. Do not think "
+                        "further. Either call a tool now, or give your answer now."})
+                    continue
+                messages.append(final)
                 if not calls:
                     break
                 for call in calls:
@@ -815,7 +848,9 @@ async def chat(request: Request):
                 yield json.dumps({"type": "limit", "steps": MAX_STEPS,
                     "note": (f"Stopped after {MAX_STEPS} tool calls. The work may be "
                              f"unfinished — press Continue to let it carry on.")}) + "\n"
-            yield json.dumps({"type": "done", "messages": messages[1:]}) + "\n"
+            clean = [{k: v for k, v in m.items() if not k.startswith("_")}
+                     if isinstance(m, dict) else m for m in messages[1:]]
+            yield json.dumps({"type": "done", "messages": clean}) + "\n"
         except Exception as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"
 

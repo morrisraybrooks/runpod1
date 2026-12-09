@@ -31,6 +31,10 @@
     word-wrap:break-word; line-height:1.5; }
   .user { align-self:flex-end; background:#2b3550; }
   .bot  { align-self:flex-start; background:var(--card); }
+  .think { align-self:flex-start; background:#191d24; color:#8f9bb0; font-style:italic;
+    font-size:16px; border-left:4px solid #44506a; max-width:92%; padding:12px 14px;
+    border-radius:14px; white-space:pre-wrap; max-height:240px; overflow:auto; }
+  .think b { color:var(--accent2); font-style:normal; display:block; margin-bottom:6px; }
   .tool { align-self:flex-start; background:#1e2630; color:var(--muted);
     font-family:ui-monospace,monospace; font-size:15px; border-left:4px solid var(--accent); }
   #composer { display:flex; gap:10px; padding:14px; border-top:2px solid var(--line); }
@@ -168,6 +172,19 @@ async function showDiff(){
 function badToken(){ localStorage.removeItem("qc_token"); TOKEN=""; showLogin("Bad token — try again."); }
 function setStatus(s){ document.getElementById("status").textContent = s; }
 
+let busyTimer=null, busySince=0, busyWhat="";
+function busy(what){
+  busyWhat=what; busySince=Date.now();
+  if(busyTimer) clearInterval(busyTimer);
+  const tick=()=>{
+    const s=Math.round((Date.now()-busySince)/1000);
+    const mins=Math.floor(s/60), secs=s%60;
+    setStatus(busyWhat+" — "+(mins?mins+"m ":"")+secs+"s");
+  };
+  tick(); busyTimer=setInterval(tick,1000);
+}
+function notBusy(){ if(busyTimer) clearInterval(busyTimer); busyTimer=null; setStatus(""); }
+
 function bubble(text, cls){
   const d=document.createElement("div"); d.className="msg "+cls; d.textContent=text;
   document.getElementById("chat").appendChild(d);
@@ -191,9 +208,9 @@ function continueRun(){
 }
 
 async function run(){
-  const btn=document.getElementById("sendBtn"); btn.disabled=true; setStatus("Thinking…");
+  const btn=document.getElementById("sendBtn"); btn.disabled=true; busy("Waiting for the model");
   document.getElementById("contBtn").style.display="none";
-  let botBubble=null;                       // current streaming reply bubble
+  let botBubble=null, thinkBubble=null, thinkSpan=null;
   try{
     const r = await fetch("/api/chat", {method:"POST", headers:H(),
       body: JSON.stringify({messages: history})});
@@ -211,13 +228,27 @@ async function run(){
         if(!line.trim()) continue;
         let ev; try{ ev = JSON.parse(line); }catch(e){ continue; }
         if(ev.type==="text"){
-          if(!botBubble) botBubble = bubble("", "bot");
+          thinkBubble = null;
+          if(!botBubble) { botBubble = bubble("", "bot"); busy("Writing"); }
           botBubble.textContent += ev.delta;
           botBubble.scrollIntoView({block:"end"});
         } else if(ev.type==="tool"){
-          botBubble = null;                 // next text starts a fresh bubble
+          botBubble = null; thinkBubble = null;   // next output starts fresh
           bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args).slice(0,400)+"\n"+(ev.result||"").slice(0,1200),"tool");
-          setStatus("Step "+(ev.step||"?")+": "+ev.tool+"…");
+          busy("Step "+(ev.step||"?")+": "+ev.tool);
+        } else if(ev.type==="thinking"){
+          if(!thinkBubble){
+            thinkBubble = bubble("", "think");
+            thinkBubble.innerHTML = "<b>thinking…</b>";
+            thinkSpan = document.createElement("span");
+            thinkBubble.appendChild(thinkSpan);
+          }
+          thinkSpan.textContent += ev.delta;
+          thinkBubble.scrollTop = thinkBubble.scrollHeight;
+          busy("Thinking");
+        } else if(ev.type==="stalled"){
+          thinkBubble=null; botBubble=null;
+          bubble("⚠ "+ev.note,"tool");
         } else if(ev.type==="note"){
           setStatus("ℹ "+ev.note);
         } else if(ev.type==="limit"){
@@ -233,7 +264,7 @@ async function run(){
       }
     }
   }catch(e){ bubble("⚠ "+e,"bot"); }
-  finally{ btn.disabled=false; setStatus(""); }
+  finally{ btn.disabled=false; notBusy(); }
 }
 
 function init(){

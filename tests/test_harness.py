@@ -197,6 +197,65 @@ def main():
     check("bad JSON arguments are explained", any("parse your arguments" in r for r in results), results)
     check("wrong arguments are explained", any("wrong arguments" in r for r in results), results)
 
+    # ---------------- reasoning models (thinking is streamed separately)
+    def thinker(messages):
+        # mimics llama.cpp serving a reasoning model: lots of reasoning_content,
+        # then a real answer
+        for w in ["I ", "should ", "look ", "first"]:
+            yield ("thinking", w)
+        yield ("text", "Here is the answer.")
+        yield ("final", {"role": "assistant", "content": "Here is the answer.",
+                         "_thought_chars": 15})
+    m.stream_completion = thinker
+    m.MAX_STEPS = 5
+    resp = c.post("/api/chat", json={"messages": [{"role": "user", "content": "go"}]},
+                  headers={"x-token": m.TOKEN})
+    evs = [json.loads(l) for l in resp.text.strip().splitlines()]
+    kinds = [e["type"] for e in evs]
+    check("thinking is streamed to the client", kinds.count("thinking") == 4, kinds)
+    check("the real answer still arrives", "text" in kinds, kinds)
+    done = [e for e in evs if e["type"] == "done"][0]
+    check("thinking is NOT sent back in the history",
+          not any("_thought_chars" in msg for msg in done["messages"]
+                  if isinstance(msg, dict)), done["messages"])
+    check("thinking is not glued into the assistant content",
+          all("should look" not in (msg.get("content") or "")
+              for msg in done["messages"] if isinstance(msg, dict)))
+
+    # a turn that is ALL thinking and no answer must not look like success
+    tries = {"n": 0}
+    def all_thinking(messages):
+        tries["n"] += 1
+        yield ("thinking", "hmm " * 10)
+        if tries["n"] >= 3:
+            yield ("final", {"role": "assistant", "content": "Finally, an answer.",
+                             "_thought_chars": 40})
+        else:
+            yield ("final", {"role": "assistant", "content": "", "_thought_chars": 40})
+    m.stream_completion = all_thinking
+    resp = c.post("/api/chat", json={"messages": [{"role": "user", "content": "go"}]},
+                  headers={"x-token": m.TOKEN})
+    evs = [json.loads(l) for l in resp.text.strip().splitlines()]
+    kinds = [e["type"] for e in evs]
+    check("an empty turn is reported, not silently finished", "stalled" in kinds, kinds)
+    done = [e for e in evs if e["type"] == "done"][0]
+    check("the model is nudged and recovers",
+          any("Finally, an answer." in (msg.get("content") or "")
+              for msg in done["messages"] if isinstance(msg, dict)), done["messages"])
+    check("the nudge is capped",
+          sum(1 for k in kinds if k == "stalled") <= m.MAX_NUDGES + 1, kinds)
+
+    tries["n"] = -99   # never recovers
+    def never_answers(messages):
+        yield ("thinking", "hmm")
+        yield ("final", {"role": "assistant", "content": "", "_thought_chars": 3})
+    m.stream_completion = never_answers
+    resp = c.post("/api/chat", json={"messages": [{"role": "user", "content": "go"}]},
+                  headers={"x-token": m.TOKEN})
+    kinds = [json.loads(l)["type"] for l in resp.text.strip().splitlines()]
+    check("a model that never answers gives up cleanly",
+          kinds.count("stalled") == m.MAX_NUDGES + 1 and kinds[-1] == "done", kinds)
+
     # ---------------- the model id follows whichever pod is up
     m._model_cache.clear()
     m.MODEL = ""
