@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -e
+cd "$(dirname "$0")"
+# ---- settings (edit these) ----
+export QWEN_BASE_URL="${QWEN_BASE_URL:-http://localhost:8080/v1}"
+export QWEN_WORKSPACE="${QWEN_WORKSPACE:-$PWD/workspace}"
+export QWEN_PORT="${QWEN_PORT:-8000}"
+# Set a real password here, or leave blank and the server prints a random one:
+export QWEN_TOKEN="${QWEN_TOKEN:-}"
+# --------------------------------
+if [ ! -d .venv ]; then python3 -m venv .venv; fi
+. .venv/bin/activate
+pip install -q -r requirements.txt
+exec python3 server.py

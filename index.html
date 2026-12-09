@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen Coder</title>
+<style>
+  :root { --bg:#14171c; --panel:#1b1f27; --card:#232834; --line:#333a47;
+          --text:#eef1f6; --muted:#9aa4b5; --accent:#ffb366; --accent2:#7fd1ae; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font-family:system-ui,sans-serif; font-size:20px; }
+  #app { display:flex; height:100vh; }
+  #left { width:38%; min-width:320px; border-right:2px solid var(--line);
+    display:flex; flex-direction:column; }
+  #right { flex:1; display:flex; flex-direction:column; }
+  h2 { font-size:18px; margin:0; padding:12px 16px; color:var(--muted);
+    letter-spacing:.5px; text-transform:uppercase; border-bottom:1px solid var(--line); }
+  #tree { padding:8px 12px; overflow:auto; max-height:34%; border-bottom:2px solid var(--line); }
+  .row { padding:6px 10px; cursor:pointer; border-radius:8px; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
+  .row:hover { background:var(--card); }
+  .dir { color:var(--accent2); font-weight:600; }
+  #editorWrap { flex:1; display:flex; flex-direction:column; }
+  #filepath { padding:8px 16px; color:var(--muted); font-size:16px; }
+  textarea { flex:1; width:100%; border:0; resize:none; background:var(--panel);
+    color:var(--text); font-family:ui-monospace,Menlo,Consolas,monospace;
+    font-size:19px; line-height:1.5; padding:14px; outline:none; }
+  #chat { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+  .msg { padding:14px 16px; border-radius:14px; max-width:92%; white-space:pre-wrap;
+    word-wrap:break-word; line-height:1.5; }
+  .user { align-self:flex-end; background:#2b3550; }
+  .bot  { align-self:flex-start; background:var(--card); }
+  .tool { align-self:flex-start; background:#1e2630; color:var(--muted);
+    font-family:ui-monospace,monospace; font-size:15px; border-left:4px solid var(--accent); }
+  #composer { display:flex; gap:10px; padding:14px; border-top:2px solid var(--line); }
+  #input { flex:1; font-size:20px; padding:14px; border-radius:12px; border:1px solid var(--line);
+    background:var(--panel); color:var(--text); }
+  button { font-size:19px; padding:12px 22px; border:0; border-radius:12px;
+    background:var(--accent); color:#1a1a1a; font-weight:700; cursor:pointer; }
+  button.ghost { background:var(--card); color:var(--text); }
+  button:disabled { opacity:.5; cursor:default; }
+  .bar { display:flex; gap:10px; padding:10px 16px; align-items:center;
+    border-bottom:1px solid var(--line); }
+  .bar .sp { flex:1; }
+  #status { color:var(--muted); font-size:15px; padding:0 16px 10px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="left">
+    <div class="bar">
+      <strong style="color:var(--accent)">Qwen Coder</strong>
+      <span class="sp"></span>
+      <button class="ghost" onclick="refreshTree()">↻ Files</button>
+    </div>
+    <div id="tree"></div>
+    <div id="editorWrap">
+      <div id="filepath">No file open</div>
+      <textarea id="editor" placeholder="Open a file from the list, or ask the agent to create one."></textarea>
+      <div class="bar">
+        <button class="ghost" onclick="showDiff()">🔀 Git diff</button>
+        <span class="sp"></span>
+        <button onclick="saveFile()">💾 Save file</button></div>
+    </div>
+  </div>
+  <div id="right">
+    <h2>Assistant</h2>
+    <div id="chat"></div>
+    <div id="status"></div>
+    <div id="composer">
+      <input id="input" placeholder="Ask the agent to build or change something…"
+             onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
+      <button id="sendBtn" onclick="send()">Send</button>
+    </div>
+  </div>
+</div>
+<script>
+let TOKEN = localStorage.getItem("qc_token") || "";
+if (!TOKEN) { TOKEN = prompt("Login token:") || ""; localStorage.setItem("qc_token", TOKEN); }
+let history = [];      // OpenAI-format messages (no system)
+let curFile = null;
+
+const H = () => ({ "x-token": TOKEN, "content-type": "application/json" });
+
+async function refreshTree(path=".") {
+  const r = await fetch("/api/tree?path="+encodeURIComponent(path), {headers:H()});
+  if (r.status===401) { badToken(); return; }
+  const text = await r.text();
+  const tree = document.getElementById("tree");
+  tree.innerHTML = "";
+  if (path!==".") addRow("⬆ ..", "dir", ()=>refreshTree(parent(path)));
+  text.split("\n").forEach(name=>{
+    if(!name) return;
+    const isDir = name.endsWith("/");
+    const clean = isDir ? name.slice(0,-1) : name;
+    const full = path==="." ? clean : path+"/"+clean;
+    addRow((isDir?"📁 ":"📄 ")+clean, isDir?"dir":"file",
+      ()=> isDir ? refreshTree(full) : openFile(full));
+  });
+}
+function parent(p){ const i=p.lastIndexOf("/"); return i<0?".":p.slice(0,i); }
+function addRow(label, cls, fn){
+  const d=document.createElement("div"); d.className="row "+cls;
+  d.textContent=label; d.onclick=fn; document.getElementById("tree").appendChild(d);
+}
+async function openFile(path){
+  const r = await fetch("/api/file?path="+encodeURIComponent(path), {headers:H()});
+  document.getElementById("editor").value = await r.text();
+  document.getElementById("filepath").textContent = path;
+  curFile = path;
+}
+async function saveFile(){
+  if(!curFile){ alert("No file open."); return; }
+  await fetch("/api/file", {method:"POST", headers:H(),
+    body: JSON.stringify({path:curFile, content:document.getElementById("editor").value})});
+  setStatus("Saved "+curFile);
+}
+async function showDiff(){
+  setStatus("Getting git diff…");
+  const r = await fetch("/api/gitdiff", {headers:H()});
+  if(r.status===401){ badToken(); return; }
+  const text = await r.text();
+  bubble("🔀 Git diff (review before committing):\n\n"+text, "tool");
+  setStatus("");
+}
+function badToken(){ localStorage.removeItem("qc_token"); alert("Bad token — reload to re-enter."); }
+function setStatus(s){ document.getElementById("status").textContent = s; }
+
+function bubble(text, cls){
+  const d=document.createElement("div"); d.className="msg "+cls; d.textContent=text;
+  document.getElementById("chat").appendChild(d);
+  d.scrollIntoView({behavior:"smooth"});
+  return d;
+}
+
+async function send(){
+  const inp=document.getElementById("input"); const text=inp.value.trim();
+  if(!text) return;
+  inp.value=""; bubble(text,"user");
+  history.push({role:"user", content:text});
+  const btn=document.getElementById("sendBtn"); btn.disabled=true; setStatus("Thinking…");
+  let botBubble=null;                       // current streaming reply bubble
+  try{
+    const r = await fetch("/api/chat", {method:"POST", headers:H(),
+      body: JSON.stringify({messages: history})});
+    if(r.status===401){ badToken(); return; }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while(true){
+      const {value, done} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      let nl;
+      while((nl = buf.indexOf("\n")) >= 0){
+        const line = buf.slice(0, nl); buf = buf.slice(nl+1);
+        if(!line.trim()) continue;
+        let ev; try{ ev = JSON.parse(line); }catch(e){ continue; }
+        if(ev.type==="text"){
+          if(!botBubble) botBubble = bubble("", "bot");
+          botBubble.textContent += ev.delta;
+          botBubble.scrollIntoView({block:"end"});
+        } else if(ev.type==="tool"){
+          botBubble = null;                 // next text starts a fresh bubble
+          bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args)+"\n"+(ev.result||"").slice(0,1200),"tool");
+          setStatus("Running "+ev.tool+"…");
+        } else if(ev.type==="done"){
+          history = ev.messages;            // keep full tool context
+          refreshTree();                    // files may have changed
+        } else if(ev.type==="error"){
+          bubble("⚠ "+ev.error,"bot");
+        }
+      }
+    }
+  }catch(e){ bubble("⚠ "+e,"bot"); }
+  finally{ btn.disabled=false; setStatus(""); }
+}
+
+refreshTree();
+fetch("/api/config",{headers:H()}).then(r=>r.json())
+  .then(c=>setStatus("Model: "+c.model)).catch(()=>{});
+</script>
+</body>
+</html>
