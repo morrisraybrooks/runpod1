@@ -215,6 +215,102 @@ def backup_versions(relpath: str, into: pathlib.Path = None):
 # destroy work.
 READ_THIS_TURN = set()
 
+
+# The character budget for a conversation, worked out from the model's
+# OWN context size instead of a guess.
+#
+# QWEN_CTX_CHARS defaulted to 120000 -- roughly 34k tokens -- against a
+# per-slot context of 32768. When a session grew past the slot, llama.cpp
+# answered 400 Bad Request, which reached the person mid-turn as an
+# unexplained failure with no hint that the conversation was simply too
+# long.
+CHARS_PER_TOKEN = 3.5     # measured on code and prose, not prompts
+REPLY_HEADROOM = 2048     # tokens kept free so the model can still answer
+
+
+def budget_chars(n_ctx_tokens: int) -> int:
+    """How many characters of history fit in a context of this size."""
+    usable = max(1024, int(n_ctx_tokens) - REPLY_HEADROOM)
+    return int(usable * CHARS_PER_TOKEN * 0.85)   # 15% margin for tokenizer drift
+
+
+_CTX_CACHE = {}
+
+
+def backend_ctx_tokens(default=8192):
+    """The per-slot context of whatever model is actually serving us.
+
+    Asked once and remembered. A pod can be pointed at a different model
+    between sessions, so this is read from the server rather than assumed.
+    """
+    url = current_backend()
+    if url in _CTX_CACHE:
+        return _CTX_CACHE[url]
+    n = default
+    try:
+        import urllib.request
+        props = url.rstrip("/")
+        if props.endswith("/v1"):
+            props = props[:-3]
+        with urllib.request.urlopen(props.rstrip("/") + "/props", timeout=10) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        n = int(d.get("default_generation_settings", {}).get("n_ctx") or default)
+    except Exception:
+        pass            # a backend that will not say keeps the safe default
+    _CTX_CACHE[url] = n
+    return n
+
+
+class RepeatGuard:
+    """Stops the model running the same tool call over and over.
+
+    Seen on a live pod: the same `git log` ran about twenty-five times,
+    identical output every time, until the 40-call ceiling ended the turn.
+    A small model that loses its place does this readily, and the only
+    thing that noticed was the bill.
+
+    Counts by (tool, arguments) over the whole turn rather than only
+    consecutively, because alternating between two useless calls is the
+    same trap with extra steps.
+    """
+
+    WARN_AT = 3
+    STOP_AT = 4
+
+    def __init__(self):
+        self.seen = {}
+
+    @staticmethod
+    def _sig(tool, args):
+        try:
+            return (tool, json.dumps(args, sort_keys=True, ensure_ascii=False))
+        except Exception:
+            return (tool, repr(args))
+
+    def _bump(self, tool, args):
+        k = self._sig(tool, args)
+        self.seen[k] = self.seen.get(k, 0) + 1
+        return self.seen[k]
+
+    def check(self, tool, args):
+        """Count this call. Returns a message to feed back, or None."""
+        n = self._bump(tool, args)
+        if n < self.WARN_AT:
+            return None
+        return ("You have already run this exact call " + str(n) + " times "
+                "and the result was the same every time. Running it again "
+                "will not change anything. Either use what you already have "
+                "to answer, or do something different.")
+
+    def stop(self, tool, args):
+        """Whether this call has repeated so often the turn should end.
+
+        Asked BEFORE running, so a count that has already reached the warn
+        threshold means this attempt is the one too many.
+        """
+        return self.seen.get(self._sig(tool, args), 0) >= self.WARN_AT
+
+
 # ------------------------------------------------------------------ tools
 def tool_list_dir(path: str = ".") -> str:
     p = safe_path(path)
@@ -760,7 +856,11 @@ def drop_old_images(messages, keep=1):
 def compact(messages, budget=None):
     """Keep the conversation under a character budget by trimming the oldest
     tool results first. Recent turns and all user messages stay intact."""
-    budget = budget or CTX_CHARS
+    # Fit the model that is actually serving, not a fixed guess. An
+    # explicit QWEN_CTX_CHARS still wins, for a person who knows better.
+    if budget is None:
+        budget = (CTX_CHARS if os.environ.get("QWEN_CTX_CHARS")
+                  else min(CTX_CHARS, budget_chars(backend_ctx_tokens())))
     total = sum(msg_chars(m) for m in messages)
     if total <= budget:
         return messages, 0
@@ -1081,6 +1181,8 @@ async def chat(request: Request):
                     + drop_old_images(history))
         steps = 0
         nudges = 0
+        guard = RepeatGuard()
+        looping = False
         try:
             while steps < MAX_STEPS:
                 steps += 1
@@ -1121,6 +1223,18 @@ async def chat(request: Request):
                 for call in calls:
                     fn = call["function"]["name"]
                     try:
+                        _peek = json.loads(call["function"].get("arguments") or "{}")
+                    except Exception:
+                        _peek = {}
+                    if guard.stop(fn, _peek):
+                        yield json.dumps({"type": "limit", "steps": steps,
+                            "note": ("Stopped: the model kept making the same call "
+                                     "with the same result and was getting nowhere. "
+                                     "Nothing was changed by the repeats.")}) + "\n"
+                        looping = True
+                        break
+                    _warn = guard.check(fn, _peek)
+                    try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                     except Exception as e:
                         args = {}
@@ -1141,11 +1255,16 @@ async def chat(request: Request):
                             result = f"(tool error: {e})"
                     if len(result) > TOOL_RESULT_MAX:
                         result = result[:TOOL_RESULT_MAX] + "\n(... result truncated ...)"
+                    if _warn:
+                        # Said where the model reads it, not only in the log.
+                        result = result + "\n\n[" + _warn + "]"
                     yield json.dumps({"type": "tool", "tool": fn, "args": args,
                                       "result": result[:4000], "step": steps}) + "\n"
                     messages.append({"role": "tool",
                                      "tool_call_id": call.get("id", ""),
                                      "content": result})
+                if looping:
+                    break
             else:
                 # loop ran out of steps rather than finishing
                 yield json.dumps({"type": "limit", "steps": MAX_STEPS,

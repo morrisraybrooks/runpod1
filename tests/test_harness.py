@@ -166,7 +166,16 @@ def main():
         yield ("final", {"role": "assistant", "content": "step %d " % calls["n"],
                          "tool_calls": [{"id": "t%d" % calls["n"], "type": "function",
                                          "function": {"name": "list_dir",
-                                                      "arguments": '{"path":"."}'}}]})
+                                                      # A DIFFERENT path each
+                                                      # time. This fake used to
+                                                      # repeat one identical
+                                                      # call, which is exactly
+                                                      # what RepeatGuard now
+                                                      # stops -- it was testing
+                                                      # the loop with the one
+                                                      # pattern a real session
+                                                      # must never sustain.
+                                                      "arguments": '{"path":"sub%d"}' % calls["n"]}}]})
     m.stream_completion = always_tool
     m.MAX_STEPS = 5
     c = TestClient(m.app)
@@ -436,6 +445,44 @@ def main():
               rows[0]["type"] == "dir" and rows[2]["type"] == "file")
         check("a file carries its size", rows[3]["size"] == 1234, rows[3])
         check("a folder has no size", rows[0].get("size") is None)
+
+    # ---- the model repeating itself ------------------------------------
+    # Seen on a live pod: it ran `git log --oneline --all | sed -n '1,3p'`
+    # about 25 times, with identical output every time, until it hit the
+    # 40-call ceiling. Nothing noticed, and it was billed the whole way.
+    g = m.RepeatGuard()
+    sig = ("run_bash", {"command": "git log"})
+    check("the first run is fine", g.check(*sig) is None)
+    check("a second run is still fine", g.check(*sig) is None)
+    warn = g.check(*sig)
+    check("the third identical run is warned", warn is not None, warn)
+    check("the warning says what to do instead",
+          warn and "same" in warn.lower())
+    check("a fourth identical run stops the turn", g.stop(*sig) is True)
+    # A different command must not be penalised by its neighbours.
+    check("a different command is unaffected",
+          g.check("run_bash", {"command": "ls"}) is None)
+    # Alternating between two commands forever is the same trap.
+    g2 = m.RepeatGuard()
+    for _ in range(3):
+        g2.check("a", {}); g2.check("b", {})
+    check("alternating pairs are caught too",
+          g2.check("a", {}) is not None)
+
+    # ---- the budget must fit the model, not a guess ---------------------
+    # The 400 Bad Request seen mid-session was this: a 120000-character
+    # budget against a 32768-token slot. The conversation was simply
+    # bigger than the context it had to fit in.
+    b = m.budget_chars(32768)
+    check("the budget fits inside the real context",
+          b < 32768 * 3.5, b)
+    check("the budget is not uselessly small", b > 60000, b)
+    check("a small context gets a small budget",
+          m.budget_chars(8192) < b)
+    check("a tiny context still leaves something usable",
+          m.budget_chars(2048) > 2000, m.budget_chars(2048))
+    check("the old default would have overflowed this model",
+          120000 > m.budget_chars(32768))
 
     print("all checks passed")
     return 0
