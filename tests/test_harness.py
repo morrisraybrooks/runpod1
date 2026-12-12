@@ -375,6 +375,22 @@ def main():
                   "check_auth" in inspect.getsource(r.endpoint))
     check("/api/run is registered on the app", found)
 
+    # ---- the page's own JavaScript ------------------------------------
+    page = (ROOT / "index.html").read_text()
+    # `let history = []` (the chat log) shadows window.history for the
+    # whole script. A bare history.replaceState anywhere above it hits the
+    # temporal dead zone, throws, and kills every line after it: the
+    # buttons never drew and the login token stayed in the address bar.
+    if "let history" in page:
+        import re as _re
+        bare = _re.search(r"(?<![.\w])history\.(replaceState|pushState)", page)
+        check("no bare history.replaceState while `let history` shadows it",
+              bare is None, bare.group(0) if bare else "")
+    check("the token is taken from the link fragment",
+          "takeTokenFromLink" in page)
+    check("the quick-action bar is wired up at startup",
+          "loadActions()" in page)
+
     print("all checks passed")
     return 0
 

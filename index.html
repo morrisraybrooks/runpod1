@@ -158,7 +158,12 @@ let TOKEN = localStorage.getItem("qc_token") || "";
   if (!m) return;
   try { TOKEN = decodeURIComponent(m[1]); } catch (e) { TOKEN = m[1]; }
   localStorage.setItem("qc_token", TOKEN);
-  history.replaceState(null, "", location.pathname + location.search);
+  // window.history, NOT history: this script declares `let history` for
+  // the chat log further down, and a let shadows the global for the WHOLE
+  // scope. Touching it up here hit the temporal dead zone, threw, and took
+  // the rest of the script with it -- so the buttons never drew and the
+  // token stayed in the address bar.
+  window.history.replaceState(null, "", location.pathname + location.search);
 })();
 function showLogin(msg){
   document.getElementById("loginErr").textContent = msg || "";
