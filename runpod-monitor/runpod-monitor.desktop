@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Runpod Monitor
-Comment=Rent a GPU, watch what it costs, destroy it
-Exec=/home/morris/Desktop/runpod-monitor/build/runpod-monitor
-Icon=network-server
-Terminal=false
-Categories=Utility;
