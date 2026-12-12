@@ -433,6 +433,56 @@ def tool_run_bash(command: str) -> str:
         return f"(error: {e})"
 
 
+# --------------------------------------------------------------- actions
+# The buttons in the tool window.
+#
+# These do NOT go through the model. Asked four different ways to run one
+# git clone, the model ran "ls -la" every time and reported the folder
+# empty: a button whose effect depends on a 3B-active model choosing to
+# obey is not a button. Each entry is a FIXED command chosen here, picked
+# by name; the page sends the name, never a command, so the buttons cannot
+# become a second way to run arbitrary shell.
+ACTIONS = {
+    "get-repo": {
+        "label": "Get the repo",
+        "hint": "Clone the work repo into the workspace (shallow).",
+        "cmd": "get-repo",
+    },
+    "status": {
+        "label": "What changed",
+        "hint": "git status in the repo.",
+        "cmd": "cd repo 2>/dev/null && git status -sb || echo 'No repo yet. Press \"Get the repo\" first.'",
+    },
+    "diff": {
+        "label": "Show my changes",
+        "hint": "git diff in the repo.",
+        "cmd": "cd repo 2>/dev/null && git --no-pager diff || echo 'No repo yet.'",
+    },
+    "push": {
+        "label": "Push to GitHub",
+        "hint": "Commit everything and push the work branch.",
+        "cmd": ("cd repo 2>/dev/null || { echo 'No repo yet.'; exit 0; }; "
+                "git add -A && "
+                "(git diff --cached --quiet && echo 'Nothing to commit.' || "
+                "git commit -m 'work from the pod') && "
+                "git push -u origin HEAD"),
+    },
+    "tools": {
+        "label": "What is installed",
+        "hint": "Check the toolkit that shipped with this pod.",
+        "cmd": ("for t in git rg fd jq ffmpeg convert sqlite3 python3 node; do "
+                "printf '%-10s ' \"$t\"; command -v $t >/dev/null && echo yes || echo no; done"),
+    },
+    "where": {
+        "label": "Where am I",
+        "hint": "Workspace, disk and GPU.",
+        "cmd": ("echo \"workspace: $PWD\"; df -h . | tail -1; "
+                "(nvidia-smi --query-gpu=name,memory.used,memory.total "
+                "--format=csv,noheader 2>/dev/null || echo 'no GPU info')"),
+    },
+}
+
+
 # ------------------------------------------------------------------ web
 # Two read-only tools. The model can look things up; it can never POST, and
 # nothing it fetches is handed to run_bash. Pages are DATA, not orders --
@@ -623,6 +673,17 @@ SYSTEM_PROMPT = (
     "- Make small, clear changes and say what you did.\n"
     "- If a tool returns an error, read it and fix your call. Do not repeat the same "
     "failing call.\n"
+    "\n"
+    "Git and GitHub:\n"
+    "- Repos are cloned into the workspace. Use run_bash for git: status, diff, "
+    "log, add, commit.\n"
+    "- You are on a WORK BRANCH on purpose. Commit there as much as you like.\n"
+    "- NEVER push to main, never force-push, never rebase or reset a branch "
+    "that has been pushed, and never change git remotes or credentials.\n"
+    "- Push the work branch only when Morris asks for it in that turn. He "
+    "reviews and merges; that call is his, not yours.\n"
+    "- Read the files before describing a repo. Never describe code from "
+    "memory — say you have not read it yet.\n"
     "\n"
     "The web:\n"
     "- You can look things up. Use web_search for current facts, versions, prices "
@@ -876,6 +937,27 @@ def stream_completion(messages, thinking=None):
              "function": {"name": v["name"], "arguments": v["args"]}}
             for i, v in sorted(tcs.items())]
     yield ("final", msg)
+
+
+@app.get("/api/actions")
+def actions(request: Request):
+    """What buttons the page should draw. Labels live with the commands."""
+    check_auth(request)
+    return {"actions": [{"id": k, "label": v["label"], "hint": v["hint"]}
+                        for k, v in ACTIONS.items()]}
+
+
+@app.post("/api/run")
+async def run_action(request: Request):
+    """Run ONE named action. The page sends a name, never a command."""
+    check_auth(request)
+    body = await request.json()
+    name = (body or {}).get("action", "")
+    act = ACTIONS.get(name)
+    if not act:
+        raise HTTPException(status_code=400, detail="unknown action")
+    return {"action": name, "label": act["label"],
+            "output": tool_run_bash(act["cmd"])}
 
 
 @app.get("/api/gitdiff")

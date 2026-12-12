@@ -341,6 +341,40 @@ def main():
     if FAILED:
         print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))
         return 1
+
+    # ---- the quick actions the tool window's buttons use ----------------
+    #
+    # These exist because the MODEL cannot be trusted to run an exact
+    # command: asked four different ways to run a git clone, it ran
+    # "ls -la" every time. A button that depends on the model obeying is
+    # not a button. /api/run executes a NAMED action server-side, so
+    # "Get repo" means get the repo.
+    import inspect
+    src = inspect.getsource(m)
+    check("there is a /api/run route", '"/api/run"' in src or "'/api/run'" in src)
+    check("actions are a fixed whitelist, not a command string from the page",
+          "ACTIONS" in src)
+    check("the page cannot post an arbitrary shell command to /api/run",
+          'body.get("command")' not in src and "body['command']" not in src)
+
+    acts = getattr(m, "ACTIONS", {})
+    check("get-repo is one of the actions", "get-repo" in acts)
+    check("status is one of the actions", "status" in acts)
+    for name in ("get-repo", "status", "push"):
+        if name in acts:
+            check(f"action {name} has a human label",
+                  bool(acts[name].get("label")))
+
+    # Auth: the actions run shell commands, so they are behind the token
+    # exactly like chat is.
+    found = False
+    for r in m.app.routes:
+        if getattr(r, "path", "") == "/api/run":
+            found = True
+            check("/api/run checks the token",
+                  "check_auth" in inspect.getsource(r.endpoint))
+    check("/api/run is registered on the app", found)
+
     print("all checks passed")
     return 0
 

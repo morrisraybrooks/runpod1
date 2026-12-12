@@ -48,6 +48,32 @@
     border-bottom:1px solid var(--line); }
   .bar .sp { flex:1; }
   #status { color:var(--muted); font-size:15px; padding:0 16px 10px; }
+
+  /* Which window am I in?  Morris repeatedly landed in llama.cpp's own
+     chat page on :8080 -- a bare model with no shell and no GitHub -- and
+     was told, truthfully, that it could do none of this. The two pages
+     must not be mistakable for each other. */
+  #who { display:flex; align-items:center; gap:12px; padding:12px 16px;
+    background:#10202a; border-bottom:2px solid var(--accent2); font-size:18px; }
+  #who b { color:var(--accent2); font-size:21px; }
+  #who .dot { width:12px; height:12px; border-radius:50%; background:#5a6472; }
+  #who .dot.on { background:var(--accent2); }
+
+  /* Quick actions. These run server-side, NOT through the model. */
+  #acts { display:flex; flex-wrap:wrap; gap:10px; padding:12px 16px;
+    border-bottom:1px solid var(--line); }
+  #acts button { font-size:18px; padding:12px 18px; background:var(--card);
+    color:var(--text); border:1px solid var(--line); }
+  #acts button:hover { border-color:var(--accent2); color:var(--accent2); }
+
+  /* The empty state: what this window is for, in plain words. */
+  #guide { padding:18px; line-height:1.6; color:var(--text); }
+  #guide h3 { font-size:22px; margin:0 0 10px; color:var(--accent2); }
+  #guide p  { margin:0 0 14px; font-size:19px; }
+  #guide code { background:var(--card); padding:3px 8px; border-radius:6px;
+    font-size:18px; }
+  #guide ul { margin:0 0 14px; padding-left:24px; font-size:19px; }
+  #guide li { margin-bottom:8px; }
 </style>
 </head>
 <body>
@@ -79,8 +105,31 @@
     </div>
   </div>
   <div id="right">
-    <h2>Assistant</h2>
-    <div id="chat"></div>
+    <div id="who">
+      <span class="dot" id="whoDot"></span>
+      <span><b>Tool window</b> &nbsp;shell &middot; files &middot; GitHub</span>
+      <span style="flex:1"></span>
+      <span id="whoModel" style="color:var(--muted);font-size:16px;"></span>
+    </div>
+    <div id="acts"></div>
+    <div id="chat"><div id="guide">
+      <h3>This window can actually do things</h3>
+      <p>It runs commands on the pod, edits the files on the left, and
+         reaches GitHub. The other link on the Runpod Monitor card is the
+         bare model &mdash; it has none of that, and will tell you so.</p>
+      <h3>Start here</h3>
+      <ul>
+        <li>Press <b>Get the repo</b> above to pull your work repo down.</li>
+        <li>Then <b>What changed</b> and <b>Push to GitHub</b> do what they say.</li>
+        <li>Those buttons run real commands directly &mdash; they do not ask
+            the model, so they cannot be ignored or misread.</li>
+      </ul>
+      <h3>Or just ask</h3>
+      <p>Type below in plain words, for example
+         <code>read repo/README.md and tell me what this project does</code>.
+         Keep a request to one thing at a time; long chained instructions
+         confuse a small model.</p>
+    </div></div>
     <div id="status"></div>
     <div id="composer">
       <input id="input" placeholder="Ask the agent to build or change something…"
@@ -95,7 +144,22 @@
   </div>
 </div>
 <script>
+// The token, and why you usually never see the login.
+//
+// localStorage is per ORIGIN, and every pod gets a brand-new hostname, so
+// a remembered token never carries to the next pod: it looked like the
+// page asked for a login every single time. The Runpod Monitor's link now
+// carries the token in the URL FRAGMENT (#t=...), which browsers never
+// send to any server. We take it, keep it, and immediately strip it from
+// the address bar so it does not sit in the visible URL.
 let TOKEN = localStorage.getItem("qc_token") || "";
+(function takeTokenFromLink(){
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  if (!m) return;
+  try { TOKEN = decodeURIComponent(m[1]); } catch (e) { TOKEN = m[1]; }
+  localStorage.setItem("qc_token", TOKEN);
+  history.replaceState(null, "", location.pathname + location.search);
+})();
 function showLogin(msg){
   document.getElementById("loginErr").textContent = msg || "";
   document.getElementById("login").style.display = "flex";
@@ -112,6 +176,54 @@ let history = [];      // OpenAI-format messages (no system)
 let curFile = null;
 
 const H = () => ({ "x-token": TOKEN, "content-type": "application/json" });
+
+// ---- quick actions ---------------------------------------------------
+// The page asks for the LIST of actions and sends back only a name. It
+// never sends a command, so these buttons cannot become a second shell.
+async function loadActions(){
+  try {
+    const r = await fetch("/api/actions", {headers:H()});
+    if (!r.ok) return;
+    const data = await r.json();
+    const bar = document.getElementById("acts");
+    bar.innerHTML = "";
+    for (const a of data.actions) {
+      const b = document.createElement("button");
+      b.textContent = a.label;
+      b.title = a.hint;
+      b.onclick = () => runAction(a.id, a.label, b);
+      bar.appendChild(b);
+    }
+  } catch (e) { /* a pod still booting: the bar just stays empty */ }
+}
+
+async function runAction(id, label, btn){
+  const g = document.getElementById("guide");
+  if (g) g.remove();
+  bubble(label + "…", "user");
+  if (btn) { btn.disabled = true; }
+  try {
+    const r = await fetch("/api/run", {method:"POST", headers:H(),
+      body: JSON.stringify({action:id})});
+    const data = await r.json();
+    bubble(data.output || "(no output)", "tool");
+    if (id === "get-repo") refreshTree();
+  } catch (e) {
+    bubble("That did not run: " + e, "tool");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function showWho(){
+  try {
+    const r = await fetch("/api/config", {headers:H()});
+    if (!r.ok) return;
+    const c = await r.json();
+    document.getElementById("whoModel").textContent = c.model || "";
+    document.getElementById("whoDot").classList.add("on");
+  } catch (e) {}
+}
 
 async function refreshTree(path=".") {
   const r = await fetch("/api/tree?path="+encodeURIComponent(path), {headers:H()});
@@ -274,6 +386,8 @@ async function run(){
 
 function init(){
   refreshTree();
+  loadActions();
+  showWho();
   fetch("/api/config",{headers:H()}).then(r=>r.json())
     .then(c=>{
       document.getElementById("thinkBox").checked = !!c.thinking;
