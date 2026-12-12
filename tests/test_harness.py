@@ -391,6 +391,52 @@ def main():
     check("the quick-action bar is wired up at startup",
           "loadActions()" in page)
 
+    # ---- pasted images --------------------------------------------------
+    img = {"role": "user", "content": [
+        {"type": "text", "text": "what is this?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + ("A" * 200000)}},
+    ]}
+    # A 200 KB base64 blob measured literally is bigger than the whole
+    # context budget, so one pasted image would evict the entire
+    # conversation. The model turns a picture into a fixed number of
+    # tokens, so it must be COSTED as a flat rate, not by its length.
+    check("an image is costed flat, not by its base64 length",
+          m.msg_chars(img) < 20000, m.msg_chars(img))
+    check("a text message is still measured normally",
+          m.msg_chars({"role": "user", "content": "hello"}) < 100)
+
+    # Images are the most expensive thing in a conversation and the least
+    # useful once answered. Old ones go; the newest stays.
+    convo = [dict(img), {"role": "assistant", "content": "a cat"},
+             dict(img)]
+    pruned = m.drop_old_images(convo, keep=1)
+    def has_image(msg):
+        c = msg.get("content")
+        return isinstance(c, list) and any(
+            p.get("type") == "image_url" for p in c)
+    check("the newest image survives", has_image(pruned[-1]))
+    check("older images are dropped", not has_image(pruned[0]))
+    check("the text beside a dropped image is kept",
+          "what is this?" in json.dumps(pruned[0]))
+
+    # ---- the file manager's listing ------------------------------------
+    import os as _os
+    with tempfile.TemporaryDirectory() as td:
+        _os.makedirs(_os.path.join(td, "zdir"))
+        _os.makedirs(_os.path.join(td, "adir"))
+        open(_os.path.join(td, "b.txt"), "w").write("x" * 1234)
+        open(_os.path.join(td, "A.txt"), "w").write("y")
+        rows = m.list_dir_rows(td)
+        names = [r["name"] for r in rows]
+        # Folders first: a file manager that mixes them makes you hunt.
+        check("folders come before files", names[:2] == ["adir", "zdir"], names)
+        # Case-insensitive, or "Z.txt" sorts above "a.txt" and looks broken.
+        check("files sort ignoring case", names[2:] == ["A.txt", "b.txt"], names)
+        check("a folder is marked as one",
+              rows[0]["type"] == "dir" and rows[2]["type"] == "file")
+        check("a file carries its size", rows[3]["size"] == 1234, rows[3])
+        check("a folder has no size", rows[0].get("size") is None)
+
     print("all checks passed")
     return 0
 

@@ -700,8 +700,62 @@ SYSTEM_PROMPT = (
 )
 
 # ------------------------------------------------------------------ history
+# What one pasted image costs the context, in characters.
+#
+# A picture arrives as a base64 data URL, which can be hundreds of
+# kilobytes -- larger on its own than the whole character budget -- so
+# measuring it literally would evict the entire conversation the moment
+# anything was pasted. The model does not see those bytes: it turns the
+# picture into a fixed block of image tokens. So it is costed at a flat
+# rate, in the same ballpark as what it actually occupies.
+IMAGE_COST = 4000
+
+
+def _is_image_part(part) -> bool:
+    return isinstance(part, dict) and part.get("type") == "image_url"
+
+
 def msg_chars(m) -> int:
-    return len(json.dumps(m, ensure_ascii=False)) if not isinstance(m, str) else len(m)
+    if isinstance(m, str):
+        return len(m)
+    content = m.get("content") if isinstance(m, dict) else None
+    if isinstance(content, list):
+        total = 0
+        for part in content:
+            if _is_image_part(part):
+                total += IMAGE_COST
+            else:
+                total += len(json.dumps(part, ensure_ascii=False))
+        # the envelope (role, tool_calls, ...) without the content
+        rest = {k: v for k, v in m.items() if k != "content"}
+        return total + len(json.dumps(rest, ensure_ascii=False))
+    return len(json.dumps(m, ensure_ascii=False))
+
+
+def drop_old_images(messages, keep=1):
+    """Strip pictures from all but the newest `keep` messages that carry one.
+
+    Images are the most expensive thing in a conversation and the least
+    useful once they have been answered -- and a long session would
+    re-send every picture ever pasted, on every single turn. The text
+    pasted alongside an image stays, so the thread still reads properly.
+    """
+    seen = 0
+    out = []
+    for m in reversed(messages):
+        content = m.get("content") if isinstance(m, dict) else None
+        if isinstance(content, list) and any(_is_image_part(p) for p in content):
+            seen += 1
+            if seen > keep:
+                m = dict(m)
+                kept = [p for p in content if not _is_image_part(p)]
+                kept.append({"type": "text",
+                             "text": "(an image was here; it has been "
+                                     "dropped to save room)"})
+                m["content"] = kept
+        out.append(m)
+    out.reverse()
+    return out
 
 def compact(messages, budget=None):
     """Keep the conversation under a character budget by trimming the oldest
@@ -792,10 +846,35 @@ def config(request: Request):
             "backend": current_backend(), "max_steps": MAX_STEPS,
             "thinking": THINKING_DEFAULT}
 
+def list_dir_rows(path="."):
+    """One row per entry, for the file browser.
+
+    Folders first, then files, each group sorted ignoring case -- the order
+    a person expects. A plain sort puts "Z.txt" above "a.txt" and mixes
+    folders in among the files, which makes a directory look unsorted.
+    """
+    base = safe_path(path) if not os.path.isabs(str(path)) else pathlib.Path(path)
+    rows = []
+    for entry in os.scandir(base):
+        try:
+            is_dir = entry.is_dir()
+            rows.append({
+                "name": entry.name,
+                "type": "dir" if is_dir else "file",
+                "size": None if is_dir else entry.stat().st_size,
+            })
+        except OSError:
+            continue
+    rows.sort(key=lambda r: (r["type"] != "dir", r["name"].lower()))
+    return rows
+
+
 @app.get("/api/tree")
-def tree(request: Request, path: str = "."):
+def tree(request: Request, path: str = ".", rows: int = 0):
     check_auth(request)
     try:
+        if rows:
+            return JSONResponse({"path": path, "rows": list_dir_rows(path)})
         return PlainTextResponse(tool_list_dir(path))
     except Exception as e:
         raise HTTPException(400, str(e))
@@ -998,7 +1077,8 @@ async def chat(request: Request):
 
     def gen():
         READ_THIS_TURN.clear()
-        messages = [{"role": "system", "content": sysprompt}] + history
+        messages = ([{"role": "system", "content": sysprompt}]
+                    + drop_old_images(history))
         steps = 0
         nudges = 0
         try:

@@ -67,6 +67,28 @@
   #acts button:hover { border-color:var(--accent2); color:var(--accent2); }
 
   /* The empty state: what this window is for, in plain words. */
+  /* pasted pictures */
+  #pending { display:flex; gap:10px; flex-wrap:wrap; padding:0 14px 10px; }
+  #pending .chip { position:relative; }
+  #pending img { height:84px; border-radius:10px; border:2px solid var(--line);
+    display:block; }
+  #pending .x { position:absolute; top:-8px; right:-8px; width:26px; height:26px;
+    border-radius:50%; background:#c0504a; color:#fff; border:0; font-size:16px;
+    line-height:26px; padding:0; cursor:pointer; font-weight:700; }
+  .msg img { max-width:320px; border-radius:10px; display:block; margin-top:8px; }
+
+  /* file manager */
+  #tree { padding:8px 10px; }
+  #crumbs { padding:8px 14px; font-size:17px; color:var(--muted);
+    border-bottom:1px solid var(--line); word-break:break-all; }
+  #crumbs a { color:var(--accent2); text-decoration:none; cursor:pointer; }
+  #filter { width:100%; font-size:17px; padding:10px 12px; border-radius:10px;
+    border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  .row { display:flex; align-items:center; gap:10px; font-size:19px;
+    padding:9px 10px; }
+  .row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; }
+  .row .sz { color:var(--muted); font-size:15px; }
+
   #guide { padding:18px; line-height:1.6; color:var(--text); }
   #guide h3 { font-size:22px; margin:0 0 10px; color:var(--accent2); }
   #guide p  { margin:0 0 14px; font-size:19px; }
@@ -93,6 +115,9 @@
       <span class="sp"></span>
       <button class="ghost" onclick="refreshTree()">↻ Files</button>
     </div>
+    <div id="crumbs"></div>
+    <div style="padding:8px 12px;"><input id="filter" placeholder="Filter these files…"
+      oninput="renderTree()"></div>
     <div id="tree"></div>
     <div id="editorWrap">
       <div id="filepath">No file open</div>
@@ -131,6 +156,7 @@
          confuse a small model.</p>
     </div></div>
     <div id="status"></div>
+    <div id="pending"></div>
     <div id="composer">
       <input id="input" placeholder="Ask the agent to build or change something…"
              onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
@@ -139,6 +165,10 @@
         <input type="checkbox" id="thinkBox" style="width:22px;height:22px;cursor:pointer;"> 🧠 Think
       </label>
       <button id="contBtn" class="ghost" style="display:none" onclick="continueRun()">▶ Continue</button>
+      <button class="ghost" onclick="document.getElementById('imgPick').click()"
+              title="Add a picture (or just paste one with Ctrl+V)">🖼 Image</button>
+      <input type="file" id="imgPick" accept="image/*" multiple style="display:none"
+             onchange="addFiles(this.files); this.value='';">
       <button id="sendBtn" onclick="send()">Send</button>
     </div>
   </div>
@@ -230,27 +260,90 @@ async function showWho(){
   } catch (e) {}
 }
 
-async function refreshTree(path=".") {
-  const r = await fetch("/api/tree?path="+encodeURIComponent(path), {headers:H()});
+// ---- the file browser ------------------------------------------------
+// Keeps the last listing so the filter box can re-draw without going back
+// to the pod for every keystroke.
+let CWD = ".";
+let ENTRIES = [];
+
+async function refreshTree(path="."){
+  const r = await fetch("/api/tree?rows=1&path="+encodeURIComponent(path), {headers:H()});
   if (r.status===401) { badToken(); return; }
-  const text = await r.text();
+  if (!r.ok) { ENTRIES = []; renderTree(); return; }
+  const data = await r.json();
+  CWD = path;
+  ENTRIES = data.rows || [];
+  document.getElementById("filter").value = "";
+  renderCrumbs();
+  renderTree();
+}
+
+function renderCrumbs(){
+  const box = document.getElementById("crumbs");
+  box.innerHTML = "";
+  const hop = (label, target) => {
+    const a = document.createElement("a");
+    a.textContent = label; a.onclick = () => refreshTree(target);
+    box.appendChild(a);
+  };
+  hop("workspace", ".");
+  if (CWD !== ".") {
+    let acc = "";
+    for (const part of CWD.split("/")) {
+      acc = acc ? acc + "/" + part : part;
+      box.appendChild(document.createTextNode(" / "));
+      hop(part, acc);
+    }
+  }
+}
+
+// 1234 -> "1.2 KB". Raw byte counts are noise when you are looking for
+// the big file or the empty one.
+function humanSize(n){
+  if (n === null || n === undefined) return "";
+  if (n < 1024) return n + " B";
+  const u = ["KB","MB","GB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < u.length-1) { v /= 1024; i++; }
+  return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + u[i];
+}
+
+function renderTree(){
+  const q = (document.getElementById("filter").value || "").toLowerCase();
   const tree = document.getElementById("tree");
   tree.innerHTML = "";
-  if (path!==".") addRow("⬆ ..", "dir", ()=>refreshTree(parent(path)));
-  text.split("\n").forEach(name=>{
-    if(!name) return;
-    const isDir = name.endsWith("/");
-    const clean = isDir ? name.slice(0,-1) : name;
-    const full = path==="." ? clean : path+"/"+clean;
-    addRow((isDir?"📁 ":"📄 ")+clean, isDir?"dir":"file",
-      ()=> isDir ? refreshTree(full) : openFile(full));
+  if (CWD !== ".") addRow("⬆", "..", "dir", "", ()=>refreshTree(parent(CWD)));
+
+  const shown = ENTRIES.filter(e => !q || e.name.toLowerCase().includes(q));
+  shown.forEach(e => {
+    const full = CWD === "." ? e.name : CWD + "/" + e.name;
+    addRow(e.type === "dir" ? "📁" : "📄", e.name, e.type, humanSize(e.size),
+      () => e.type === "dir" ? refreshTree(full) : openFile(full));
   });
+
+  if (!shown.length) {
+    const d = document.createElement("div");
+    d.className = "row";
+    d.style.color = "var(--muted)";
+    d.textContent = ENTRIES.length
+      ? "Nothing here matches \u201c" + q + "\u201d"
+      : "This folder is empty.";
+    tree.appendChild(d);
+  }
 }
+
 function parent(p){ const i=p.lastIndexOf("/"); return i<0?".":p.slice(0,i); }
-function addRow(label, cls, fn){
+
+function addRow(icon, name, cls, size, fn){
   const d=document.createElement("div"); d.className="row "+cls;
-  d.textContent=label; d.onclick=fn; document.getElementById("tree").appendChild(d);
+  const i=document.createElement("span"); i.textContent=icon;
+  const n=document.createElement("span"); n.className="nm"; n.textContent=name;
+  n.title=name;
+  const z=document.createElement("span"); z.className="sz"; z.textContent=size;
+  d.appendChild(i); d.appendChild(n); d.appendChild(z);
+  d.onclick=fn; document.getElementById("tree").appendChild(d);
 }
+
 async function openFile(path){
   const r = await fetch("/api/file?path="+encodeURIComponent(path), {headers:H()});
   document.getElementById("editor").value = await r.text();
@@ -313,12 +406,97 @@ function bubble(text, cls){
   return d;
 }
 
+// ---- pictures --------------------------------------------------------
+// The model on the pod reports vision: true, so a screenshot is often the
+// fastest way to say what is wrong. Paste one with Ctrl+V, drop it on the
+// window, or use the Image button.
+let PENDING = [];           // data URLs waiting to go with the next message
+
+// Shrunk before sending. A phone screenshot is several megabytes, and the
+// model downsamples it anyway: sending the original just makes the pod sit
+// there receiving it.
+const MAX_EDGE = 1280;
+function shrink(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error("could not read that file"));
+    fr.onload = () => {
+      const im = new Image();
+      im.onerror = () => reject(new Error("that file is not an image"));
+      im.onload = () => {
+        let { width: w, height: h } = im;
+        const big = Math.max(w, h);
+        if (big > MAX_EDGE) { const k = MAX_EDGE / big; w = Math.round(w*k); h = Math.round(h*k); }
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(im, 0, 0, w, h);
+        resolve(c.toDataURL("image/jpeg", 0.85));
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+
+async function addFiles(files){
+  for (const f of files) {
+    if (!f || !f.type.startsWith("image/")) continue;
+    try { PENDING.push(await shrink(f)); }
+    catch (e) { bubble("Could not read that picture: " + e.message, "tool"); }
+  }
+  drawPending();
+}
+
+function drawPending(){
+  const box = document.getElementById("pending");
+  box.innerHTML = "";
+  PENDING.forEach((url, i) => {
+    const chip = document.createElement("div"); chip.className = "chip";
+    const img = document.createElement("img"); img.src = url;
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
+    x.title = "Remove this picture";
+    x.onclick = () => { PENDING.splice(i,1); drawPending(); };
+    chip.appendChild(img); chip.appendChild(x); box.appendChild(chip);
+  });
+}
+
+document.addEventListener("paste", e => {
+  const items = (e.clipboardData && e.clipboardData.files) || [];
+  if (items.length) { addFiles(items); e.preventDefault(); }
+});
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  if (e.dataTransfer && e.dataTransfer.files.length) {
+    addFiles(e.dataTransfer.files); e.preventDefault();
+  }
+});
+
 async function send(){
   const inp=document.getElementById("input"); const text=inp.value.trim();
-  if(!text) return;
-  inp.value=""; bubble(text,"user");
-  history.push({role:"user", content:text});
+  if(!text && !PENDING.length) return;
+  inp.value="";
+
+  if (PENDING.length) {
+    // OpenAI content-parts form, which llama-server accepts when a vision
+    // projector is loaded.
+    const parts = [{type:"text", text: text || "What do you see here?"}];
+    for (const url of PENDING) parts.push({type:"image_url", image_url:{url}});
+    bubbleWithImages(text, PENDING);
+    history.push({role:"user", content: parts});
+    PENDING = []; drawPending();
+  } else {
+    bubble(text,"user");
+    history.push({role:"user", content:text});
+  }
   await run();
+}
+
+function bubbleWithImages(text, urls){
+  const d=document.createElement("div"); d.className="msg user";
+  if (text) d.textContent = text;
+  urls.forEach(u => { const i=document.createElement("img"); i.src=u; d.appendChild(i); });
+  const chat=document.getElementById("chat");
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
 }
 
 function continueRun(){
