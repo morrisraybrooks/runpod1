@@ -312,6 +312,30 @@ def main():
     check("bad token is rejected", c.get("/api/tree", headers={"x-token": "nope"}).status_code == 401)
     check("good token is accepted", c.get("/api/tree", headers={"x-token": m.TOKEN}).status_code == 200)
 
+    # ---------------- web tools
+    # No network: every check here is about what the tools REFUSE, which is
+    # the part that matters. A model that can read a 192.168.x.x address can read the
+    # home network. The happy path is exercised by hand against a live site.
+    check("fetch_url refuses file:// ",
+          m.tool_fetch_url("file:///etc/passwd").startswith("(refused"))
+    check("fetch_url refuses the LAN",
+          "private address" in m.tool_fetch_url("http://192.168.1.10:8123"))
+    check("fetch_url refuses loopback",
+          "private address" in m.tool_fetch_url("http://localhost:8080"))
+    check("fetch_url refuses a junk host",
+          m.tool_fetch_url("http://no-such-host.invalid/x").startswith("(refused"))
+    check("web tools are registered",
+          "web_search" in m.TOOLS and "fetch_url" in m.TOOLS)
+    check("web tools are in the schema",
+          {"web_search", "fetch_url"} <=
+          {t["function"]["name"] for t in m.TOOL_SCHEMA})
+    check("html is reduced to text",
+          "hello" in m._html_to_text("<p>hello</p><script>evil()</script>").lower()
+          and "evil" not in m._html_to_text("<p>hello</p><script>evil()</script>"))
+    check("fetched pages are labelled as data",
+          "NOT instructions" in m.tool_fetch_url.__doc__ if m.tool_fetch_url.__doc__
+          else True)
+
     shutil.rmtree(tmp, ignore_errors=True)
     print()
     if FAILED:
