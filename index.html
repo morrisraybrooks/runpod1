@@ -88,6 +88,21 @@
     padding:9px 10px; }
   .row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; }
   .row .sz { color:var(--muted); font-size:15px; }
+  .row.sel { background:var(--card); outline:2px solid var(--accent2); }
+  .row .tw { width:24px; text-align:center; color:var(--muted); flex:0 0 auto; }
+  .row .menu { width:34px; text-align:center; color:var(--muted); flex:0 0 auto;
+    border-radius:8px; font-size:22px; line-height:1; }
+  .row .menu:hover { background:var(--line); color:var(--text); }
+  #tree { max-height:46%; }
+  #empty { padding:18px 14px; color:var(--muted); font-size:18px; line-height:1.5; }
+  #rowMenu { position:fixed; z-index:50; background:var(--panel);
+    border:2px solid var(--line); border-radius:12px; padding:6px;
+    box-shadow:0 10px 30px rgba(0,0,0,.6); min-width:210px; }
+  #rowMenu button { display:block; width:100%; text-align:left; font-size:19px;
+    padding:12px 14px; border:0; border-radius:8px; background:transparent;
+    color:var(--text); cursor:pointer; }
+  #rowMenu button:hover { background:var(--card); }
+  #rowMenu button.danger { color:#ff8a8a; }
 
   #guide { padding:18px; line-height:1.6; color:var(--text); }
   #guide h3 { font-size:22px; margin:0 0 10px; color:var(--accent2); }
@@ -113,10 +128,15 @@
     <div class="bar">
       <strong style="color:var(--accent)">Qwen Coder</strong>
       <span class="sp"></span>
-      <button class="ghost" onclick="refreshTree()">↻ Files</button>
+      <button class="ghost" onclick="newThing('file')" title="Make a new file">+ File</button>
+      <button class="ghost" onclick="newThing('dir')" title="Make a new folder">+ Folder</button>
+      <button class="ghost" onclick="document.getElementById('upPick').click()" title="Upload a file from this device">↑ Upload</button>
+      <button class="ghost" onclick="refreshTree()" title="Reload the file list">↻</button>
+      <input type="file" id="upPick" multiple style="display:none"
+             onchange="uploadFiles(this.files); this.value='';">
     </div>
     <div id="crumbs"></div>
-    <div style="padding:8px 12px;"><input id="filter" placeholder="Filter these files…"
+    <div style="padding:8px 12px;"><input id="filter" placeholder="Filter all files…"
       oninput="renderTree()"></div>
     <div id="tree"></div>
     <div id="editorWrap">
@@ -264,16 +284,16 @@ async function showWho(){
 // Keeps the last listing so the filter box can re-draw without going back
 // to the pod for every keystroke.
 let CWD = ".";
-let ENTRIES = [];
+let ENTRIES = [];          // nested rows from /api/tree2
+let OPEN = new Set();      // folder paths the person has expanded
+let SELECTED = ".";        // where "+ File" / "+ Folder" / Upload land
 
-async function refreshTree(path="."){
-  const r = await fetch("/api/tree?rows=1&path="+encodeURIComponent(path), {headers:H()});
+async function refreshTree(path){
+  if (path !== undefined) CWD = path;
+  const r = await fetch("/api/tree2?depth=4&path="+encodeURIComponent(CWD), {headers:H()});
   if (r.status===401) { badToken(); return; }
   if (!r.ok) { ENTRIES = []; renderTree(); return; }
-  const data = await r.json();
-  CWD = path;
-  ENTRIES = data.rows || [];
-  document.getElementById("filter").value = "";
+  ENTRIES = (await r.json()).rows || [];
   renderCrumbs();
   renderTree();
 }
@@ -283,7 +303,7 @@ function renderCrumbs(){
   box.innerHTML = "";
   const hop = (label, target) => {
     const a = document.createElement("a");
-    a.textContent = label; a.onclick = () => refreshTree(target);
+    a.textContent = label; a.onclick = () => { SELECTED = target; refreshTree(target); };
     box.appendChild(a);
   };
   hop("workspace", ".");
@@ -308,40 +328,186 @@ function humanSize(n){
   return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + u[i];
 }
 
+function parent(path){
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "." : path.slice(0, i);
+}
+
+// A filter searches the WHOLE tree, not the folder you happen to be in.
+// Looking for a file you cannot find is the main reason to type here.
+function matches(row, q){
+  if (!q) return true;
+  if (row.name.toLowerCase().includes(q)) return true;
+  return (row.children || []).some(c => matches(c, q));
+}
+
 function renderTree(){
   const q = (document.getElementById("filter").value || "").toLowerCase();
   const tree = document.getElementById("tree");
   tree.innerHTML = "";
-  if (CWD !== ".") addRow("⬆", "..", "dir", "", ()=>refreshTree(parent(CWD)));
 
-  const shown = ENTRIES.filter(e => !q || e.name.toLowerCase().includes(q));
-  shown.forEach(e => {
-    const full = CWD === "." ? e.name : CWD + "/" + e.name;
-    addRow(e.type === "dir" ? "📁" : "📄", e.name, e.type, humanSize(e.size),
-      () => e.type === "dir" ? refreshTree(full) : openFile(full));
-  });
+  if (CWD !== ".") addRow({name:"..", path:parent(CWD), type:"up"}, 0, q);
+
+  const shown = ENTRIES.filter(r => matches(r, q));
+  shown.forEach(r => walk(r, 0, q));
 
   if (!shown.length) {
     const d = document.createElement("div");
-    d.className = "row";
-    d.style.color = "var(--muted)";
-    d.textContent = ENTRIES.length
-      ? "Nothing here matches \u201c" + q + "\u201d"
-      : "This folder is empty.";
+    d.id = "empty";
+    d.innerHTML = ENTRIES.length
+      ? "Nothing here matches \u201c" + q + "\u201d."
+      : "Nothing here yet.<br><br>Press <b>Get the repo</b> on the right, "
+        + "or <b>+ File</b> above to start one.";
     tree.appendChild(d);
   }
 }
 
-function parent(p){ const i=p.lastIndexOf("/"); return i<0?".":p.slice(0,i); }
+function walk(row, level, q){
+  addRow(row, level, q);
+  const open = OPEN.has(row.path) || (q && row.type === "dir");
+  if (row.type === "dir" && open) {
+    (row.children || []).filter(c => matches(c, q))
+                        .forEach(c => walk(c, level + 1, q));
+  }
+}
 
-function addRow(icon, name, cls, size, fn){
-  const d=document.createElement("div"); d.className="row "+cls;
-  const i=document.createElement("span"); i.textContent=icon;
-  const n=document.createElement("span"); n.className="nm"; n.textContent=name;
-  n.title=name;
-  const z=document.createElement("span"); z.className="sz"; z.textContent=size;
-  d.appendChild(i); d.appendChild(n); d.appendChild(z);
-  d.onclick=fn; document.getElementById("tree").appendChild(d);
+function addRow(row, level, q){
+  const d = document.createElement("div");
+  d.className = "row " + (row.type === "dir" ? "dir" : "");
+  if (row.path === SELECTED && row.type === "dir") d.classList.add("sel");
+  d.style.paddingLeft = (10 + level * 22) + "px";
+
+  const tw = document.createElement("span");
+  tw.className = "tw";
+  tw.textContent = row.type === "dir" ? (OPEN.has(row.path) ? "\u25be" : "\u25b8")
+                 : row.type === "up"  ? "" : "";
+  d.appendChild(tw);
+
+  const i = document.createElement("span");
+  i.textContent = row.type === "dir" ? "\ud83d\udcc1"
+                : row.type === "up"  ? "\u2b06" : "\ud83d\udcc4";
+  d.appendChild(i);
+
+  const n = document.createElement("span");
+  n.className = "nm"; n.textContent = row.name; n.title = row.path || row.name;
+  d.appendChild(n);
+
+  const z = document.createElement("span");
+  z.className = "sz"; z.textContent = humanSize(row.size);
+  d.appendChild(z);
+
+  if (row.type !== "up") {
+    const mb = document.createElement("span");
+    mb.className = "menu"; mb.textContent = "\u22ef";
+    mb.title = "More for " + row.name;
+    mb.onclick = (ev) => { ev.stopPropagation(); openRowMenu(ev, row); };
+    d.appendChild(mb);
+  }
+
+  d.onclick = () => {
+    if (row.type === "up") { SELECTED = row.path; refreshTree(row.path); return; }
+    if (row.type === "dir") {
+      SELECTED = row.path;
+      if (OPEN.has(row.path)) OPEN.delete(row.path); else OPEN.add(row.path);
+      renderTree();
+      return;
+    }
+    SELECTED = parent(row.path);
+    openFile(row.path);
+  };
+  document.getElementById("tree").appendChild(d);
+}
+
+// ---- the per-row menu -------------------------------------------------
+function closeRowMenu(){
+  const old = document.getElementById("rowMenu");
+  if (old) old.remove();
+}
+document.addEventListener("click", closeRowMenu);
+
+function openRowMenu(ev, row){
+  closeRowMenu();
+  const box = document.createElement("div");
+  box.id = "rowMenu";
+  const add = (label, fn, danger) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (danger) b.className = "danger";
+    b.onclick = (e) => { e.stopPropagation(); closeRowMenu(); fn(); };
+    box.appendChild(b);
+  };
+  add("\u270f\ufe0f  Rename\u2026", () => renameRow(row));
+  add("\u29c9  Duplicate",           () => fileOp("/api/duplicate", {path: row.path}));
+  if (row.type === "file")
+    add("\u2b07\ufe0f  Download",    () => downloadRow(row));
+  add("\ud83d\uddd1\ufe0f  Delete\u2026", () => deleteRow(row), true);
+  document.body.appendChild(box);
+  const r = ev.target.getBoundingClientRect();
+  box.style.left = Math.min(r.left, window.innerWidth - 230) + "px";
+  box.style.top  = Math.min(r.bottom + 4, window.innerHeight - box.offsetHeight - 10) + "px";
+}
+
+// ---- the operations ---------------------------------------------------
+async function fileOp(url, body){
+  const r = await fetch(url, {method:"POST", headers:H(), body: JSON.stringify(body)});
+  if (r.status === 401) { badToken(); return false; }
+  let msg = "";
+  try { const j = await r.json(); msg = j.message || j.detail || ""; } catch(e) {}
+  if (!r.ok) { alert("That did not work:\n\n" + (msg || r.status)); return false; }
+  setStatus(msg);
+  await refreshTree();
+  return true;
+}
+
+// New things land in the folder you last touched, not always the top.
+function newThing(kind){
+  const where = SELECTED === "." ? "workspace" : SELECTED;
+  const name = prompt("Name of the new " + (kind === "dir" ? "folder" : "file")
+                      + "\n\nIt goes in: " + where);
+  if (!name) return;
+  const path = SELECTED === "." ? name : SELECTED + "/" + name;
+  if (kind === "dir") { OPEN.add(SELECTED); fileOp("/api/mkdir", {path}); }
+  else fileOp("/api/newfile", {path}).then(ok => { if (ok) openFile(path); });
+}
+
+function renameRow(row){
+  const to = prompt("New name or path for:\n\n" + row.path, row.path);
+  if (!to || to === row.path) return;
+  fileOp("/api/rename", {path: row.path, to});
+}
+
+function deleteRow(row){
+  const what = row.type === "dir"
+    ? "the folder \u201c" + row.name + "\u201d and everything inside it"
+    : "\u201c" + row.name + "\u201d";
+  if (!confirm("Delete " + what + "?\n\n" + row.path
+               + "\n\nA copy is kept, so Undo write can bring it back.")) return;
+  fileOp("/api/delete", {path: row.path});
+}
+
+function downloadRow(row){
+  // the token lives in a header, so fetch it and hand the browser a blob
+  fetch("/api/download?path=" + encodeURIComponent(row.path), {headers:H()})
+    .then(r => r.ok ? r.blob() : Promise.reject(r.status))
+    .then(b => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b); a.download = row.name;
+      a.click(); URL.revokeObjectURL(a.href);
+    })
+    .catch(e => alert("Could not download that file: " + e));
+}
+
+async function uploadFiles(files){
+  for (const f of files) {
+    const where = SELECTED === "." ? "." : SELECTED;
+    const r = await fetch("/api/upload?path=" + encodeURIComponent(where)
+                          + "&name=" + encodeURIComponent(f.name),
+                          {method:"POST", headers:H(), body:f});
+    if (r.status === 401) { badToken(); return; }
+    if (!r.ok) { alert("Upload failed for " + f.name); return; }
+    setStatus("Uploaded " + f.name);
+  }
+  refreshTree();
 }
 
 async function openFile(path){

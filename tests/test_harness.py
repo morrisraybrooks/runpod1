@@ -484,6 +484,238 @@ def main():
     check("the old default would have overflowed this model",
           120000 > m.budget_chars(32768))
 
+
+    # ---- web search: Brave, and honest failures -------------------------
+    # The old tool scraped DuckDuckGo HTML. DDG now answers scrapers with
+    # an anti-bot page: HTTP 202, no results. The tool reported that as
+    # "no results", so the model believed the web was empty.
+    class FakeResp:
+        def __init__(self, status, payload=None, text=""):
+            self.status_code = status
+            self._payload = payload
+            self.text = text
+        def json(self):
+            if self._payload is None:
+                raise ValueError("not json")
+            return self._payload
+
+    class FakeRequests:
+        def __init__(self, resp):
+            self.resp = resp
+            self.calls = []
+        def get(self, url, **kw):
+            self.calls.append((url, kw))
+            if isinstance(self.resp, Exception):
+                raise self.resp
+            return self.resp
+
+    real_requests = m.requests
+
+    # no key configured -> say so, do not pretend the web is empty
+    m.BRAVE_KEY = ""
+    out = m.tool_web_search("anything")
+    check("no key is reported as off, not as no results",
+          "BRAVE_API_KEY" in out and "no results" not in out, out[:90])
+
+    # a good answer is formatted with titles and urls
+    m.BRAVE_KEY = "testkey"
+    good = {"web": {"results": [
+        {"title": "llama.cpp", "url": "https://github.com/ggml-org/llama.cpp",
+         "description": "LLM inference in C/C++"},
+        {"title": "Context size", "url": "https://example.com/ctx",
+         "description": "how n_ctx works"}]}}
+    fr = FakeRequests(FakeResp(200, good))
+    m.requests = fr
+    out = m.tool_web_search("llama.cpp context size", count=5)
+    check("results carry the title", "llama.cpp" in out)
+    check("results carry the url", "https://example.com/ctx" in out)
+    check("results carry the description", "LLM inference" in out)
+    check("the key travels in the header, never the query",
+          fr.calls and fr.calls[0][1].get("headers", {}).get("X-Subscription-Token") == "testkey")
+    check("the key is never echoed back to the model", "testkey" not in out)
+    check("results are still labelled as information",
+          "not" in out.lower() and "instruction" in out.lower())
+
+    # count is honoured and clamped
+    fr = FakeRequests(FakeResp(200, good)); m.requests = fr
+    m.tool_web_search("q", count=99)
+    check("count is clamped to the API maximum",
+          fr.calls[0][1]["params"]["count"] <= 20, fr.calls[0][1]["params"]["count"])
+
+    # a bad key must not look like an empty web
+    m.requests = FakeRequests(FakeResp(401, None, "unauthorized"))
+    out = m.tool_web_search("q")
+    check("a rejected key says the key is bad",
+          "key" in out.lower() and "no results" not in out, out[:90])
+
+    # quota exhausted must not look like an empty web
+    m.requests = FakeRequests(FakeResp(429, None, "slow down"))
+    out = m.tool_web_search("q")
+    check("a rate limit says so plainly",
+          ("limit" in out.lower() or "quota" in out.lower()) and "no results" not in out,
+          out[:90])
+
+    # the network being down must not look like an empty web
+    m.requests = FakeRequests(RuntimeError("dns go boom"))
+    out = m.tool_web_search("q")
+    check("a network failure is reported as a failure",
+          "failed" in out.lower() and "no results" not in out, out[:90])
+
+    # a genuinely empty result set is the ONLY thing that says no results
+    m.requests = FakeRequests(FakeResp(200, {"web": {"results": []}}))
+    out = m.tool_web_search("asdkjhasdkjh")
+    check("a truly empty answer says no results", "no results" in out.lower(), out[:90])
+
+    m.requests = real_requests
+
+
+    # ---- file manager: nested tree and real operations ------------------
+    # The panel could navigate but not create, rename, delete or move
+    # anything, and showed one folder at a time.
+
+    # the suite tears the workspace down further up; build a fresh one
+    ws.mkdir(parents=True, exist_ok=True)
+    backups.mkdir(parents=True, exist_ok=True)
+    (ws / "sub").mkdir(parents=True, exist_ok=True)
+    (ws / "sub" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (ws / "dup.py").write_text("x = 1\n")
+
+    # nested tree
+    t = m.tree_rows(".", depth=3)
+    names = [r["name"] for r in t]
+    check("tree lists the top level", "sub" in names and "dup.py" in names)
+    subrow = [r for r in t if r["name"] == "sub"][0]
+    check("a folder carries its children", bool(subrow.get("children")))
+    check("children are the real files",
+          "calc.py" in [c["name"] for c in subrow["children"]])
+    check("tree still puts folders first", t[0]["type"] == "dir")
+    check("a child carries its full path",
+          subrow["children"][0]["path"] == "sub/calc.py",
+          subrow["children"][0].get("path"))
+    shallow = m.tree_rows(".", depth=1)
+    check("depth 1 does not recurse",
+          not [r for r in shallow if r["type"] == "dir"][0].get("children"))
+
+    # create a folder
+    m.op_mkdir("newdir/inner")
+    check("mkdir creates nested folders", (ws / "newdir" / "inner").is_dir())
+    check("mkdir on an existing folder is not an error",
+          m.op_mkdir("newdir/inner") is not None)
+
+    # create a file
+    m.op_newfile("newdir/hello.py")
+    check("newfile creates an empty file", (ws / "newdir" / "hello.py").is_file())
+    check("newfile creates it empty", (ws / "newdir" / "hello.py").read_text() == "")
+    (ws / "newdir" / "hello.py").write_text("keep me")
+    try:
+        m.op_newfile("newdir/hello.py")
+        check("newfile refuses to clobber", False, "no exception")
+    except Exception:
+        check("newfile refuses to clobber", True)
+    check("the refused file is untouched",
+          (ws / "newdir" / "hello.py").read_text() == "keep me")
+
+    # rename / move
+    m.op_rename("newdir/hello.py", "newdir/inner/moved.py")
+    check("rename moves the file", (ws / "newdir" / "inner" / "moved.py").is_file())
+    check("rename leaves nothing behind", not (ws / "newdir" / "hello.py").exists())
+    check("rename keeps the content",
+          (ws / "newdir" / "inner" / "moved.py").read_text() == "keep me")
+    try:
+        m.op_rename("newdir/inner/moved.py", "../escape.py")
+        check("rename cannot escape the workspace", False, "no exception")
+    except ValueError:
+        check("rename cannot escape the workspace", True)
+
+    # duplicate
+    m.op_duplicate("newdir/inner/moved.py")
+    dups = [c.name for c in (ws / "newdir" / "inner").iterdir() if c.name != "moved.py"]
+    check("duplicate makes a second copy", len(dups) == 1, dups)
+    check("the copy has the same content",
+          (ws / "newdir" / "inner" / dups[0]).read_text() == "keep me")
+
+    # delete a file, with a backup behind it
+    m.op_delete("newdir/inner/moved.py")
+    check("delete removes the file", not (ws / "newdir" / "inner" / "moved.py").exists())
+    check("delete leaves a backup to undo from",
+          bool(m.backup_versions("newdir/inner/moved.py")))
+
+    # delete a folder
+    m.op_mkdir("doomed/deep")
+    (ws / "doomed" / "deep" / "x.txt").write_text("bye")
+    m.op_delete("doomed")
+    check("delete removes a whole folder", not (ws / "doomed").exists())
+
+    # the sandbox holds for every operation
+    for name, fn in (("mkdir", lambda: m.op_mkdir("../out")),
+                     ("newfile", lambda: m.op_newfile("../out.py")),
+                     ("delete", lambda: m.op_delete("../../etc/passwd")),
+                     ("duplicate", lambda: m.op_duplicate("../out.py"))):
+        try:
+            fn()
+            check(name + " cannot escape the workspace", False, "no exception")
+        except Exception:
+            check(name + " cannot escape the workspace", True)
+
+    # deleting the workspace itself must be refused
+    try:
+        m.op_delete(".")
+        check("the workspace itself cannot be deleted", False, "no exception")
+    except Exception:
+        check("the workspace itself cannot be deleted", True)
+
+
+    # ---- the model's own file tools -------------------------------------
+    # The page had buttons for these; the agent did not. Asked to tidy
+    # files, a small model had to improvise with run_bash, which is the
+    # least safe way to do it and the easiest to get wrong.
+    for name in ("mkdir", "move", "delete_path", "copy_path"):
+        check(name + " is a tool the model can call", name in m.TOOLS)
+        check(name + " is in the schema the model sees",
+              name in {t["function"]["name"] for t in m.TOOL_SCHEMA})
+
+    m.tool_mkdir("agent/sub")
+    check("the model can make a folder", (ws / "agent" / "sub").is_dir())
+
+    (ws / "agent" / "note.txt").write_text("hello")
+    m.tool_move("agent/note.txt", "agent/sub/note.txt")
+    check("the model can move a file", (ws / "agent" / "sub" / "note.txt").is_file())
+    check("a move leaves nothing behind", not (ws / "agent" / "note.txt").exists())
+
+    m.tool_copy_path("agent/sub/note.txt", "agent/copy.txt")
+    check("the model can copy a file", (ws / "agent" / "copy.txt").read_text() == "hello")
+
+    out = m.tool_delete_path("agent/copy.txt")
+    check("the model can delete a file", not (ws / "agent" / "copy.txt").exists())
+    check("a delete says it can be undone", "undo" in out.lower(), out)
+
+    # A small model that decides to "clean up" must not be able to wipe a
+    # tree on a whim. Removing a non-empty folder takes an explicit flag.
+    out = m.tool_delete_path("agent")
+    check("a non-empty folder is NOT deleted by default",
+          (ws / "agent").is_dir(), out)
+    check("and the refusal explains the flag",
+          "recursive" in out.lower(), out)
+    m.tool_delete_path("agent", recursive=True)
+    check("with recursive=True the folder goes", not (ws / "agent").exists())
+
+    # every one of them stays inside the workspace
+    for name, fn in (("mkdir", lambda: m.tool_mkdir("../esc")),
+                     ("move", lambda: m.tool_move("dup.py", "../esc.py")),
+                     ("copy_path", lambda: m.tool_copy_path("dup.py", "../esc.py")),
+                     ("delete_path", lambda: m.tool_delete_path("../../etc/passwd"))):
+        out = fn()
+        check("the model's " + name + " cannot escape the workspace",
+              "refused" in str(out).lower() or "escape" in str(out).lower(), out)
+
+    # tool results come back as text the model can read, never exceptions
+    for fn in (lambda: m.tool_mkdir("x/y"), lambda: m.tool_delete_path("nope.txt"),
+               lambda: m.tool_move("nope.txt", "other.txt")):
+        check("a failure comes back as text, not a crash", isinstance(fn(), str))
+
+    if FAILED:
+        print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))
+        return 1
     print("all checks passed")
     return 0
 
