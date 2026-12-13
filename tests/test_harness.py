@@ -405,12 +405,24 @@ def main():
         {"type": "text", "text": "what is this?"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + ("A" * 200000)}},
     ]}
-    # A 200 KB base64 blob measured literally is bigger than the whole
-    # context budget, so one pasted image would evict the entire
-    # conversation. The model turns a picture into a fixed number of
-    # tokens, so it must be COSTED as a flat rate, not by its length.
-    check("an image is costed flat, not by its base64 length",
-          m.msg_chars(img) < 20000, m.msg_chars(img))
+    # This used to assert the opposite: that a picture costs a flat rate,
+    # because a VISION model turns one into a fixed number of tokens
+    # whatever its byte size. True of a vision model. This backend is a
+    # text-only GGUF with no vision projector, so the base64 goes in as
+    # literal text and is counted character by character. The proof is the
+    # error the pod returned: "request (494886 tokens) exceeds the
+    # available context size (32768)" for a single pasted screenshot that
+    # msg_chars had priced at 4056.
+    #
+    # So: measure it, with IMAGE_COST only as a floor. Against a real
+    # vision model this over-counts and costs some history, which is the
+    # cheap mistake. Under-counting by 420x kills the turn.
+    check("a big image is costed by what is actually sent",
+          m.msg_chars(img) > 200000, m.msg_chars(img))
+    check("a small image still costs at least the floor",
+          m.msg_chars({"role": "user", "content": [
+              {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]})
+          >= m.IMAGE_COST)
     check("a text message is still measured normally",
           m.msg_chars({"role": "user", "content": "hello"}) < 100)
 
@@ -712,6 +724,72 @@ def main():
     for fn in (lambda: m.tool_mkdir("x/y"), lambda: m.tool_delete_path("nope.txt"),
                lambda: m.tool_move("nope.txt", "other.txt")):
         check("a failure comes back as text, not a crash", isinstance(fn(), str))
+
+
+    # ---- an image must be measured, not guessed --------------------------
+    # IMAGE_COST charged every picture a flat 4000 characters. A 1.2 MB
+    # screenshot is about 1.7 million. compact() therefore believed a
+    # conversation fitted when it was 420x over, and llama.cpp answered:
+    # "request (494886 tokens) exceeds the available context size (32768)".
+    def img_msg(nchars, text="what is this"):
+        return {"role": "user", "content": [
+            {"type": "text", "text": text},
+            {"type": "image_url",
+             "image_url": {"url": "data:image/png;base64," + "A" * nchars}}]}
+
+    big = img_msg(1_700_000)
+    real = len(json.dumps(big))
+    check("a big image is measured near its real size",
+          m.msg_chars(big) > real * 0.9, (m.msg_chars(big), real))
+    small = img_msg(500)
+    check("a small image is measured small", m.msg_chars(small) < 5000, m.msg_chars(small))
+    check("a bigger image measures bigger than a smaller one",
+          m.msg_chars(big) > m.msg_chars(small))
+
+    budget = m.budget_chars(32768)
+
+    # one oversized image, nothing else: it must not be sent as-is
+    kept, trimmed = m.compact([big], budget=budget)
+    check("an oversized image is not sent unchanged", trimmed > 0, trimmed)
+    check("and the result now fits the budget",
+          sum(m.msg_chars(x) for x in kept) <= budget,
+          sum(m.msg_chars(x) for x in kept))
+
+    # the text beside it survives, so the thread still reads
+    flat = json.dumps(kept)
+    check("the words beside a dropped image are kept", "what is this" in flat)
+    check("the person is told the picture went",
+          "picture" in flat.lower() and "too big" in flat.lower())
+
+    # an image inside the protected tail must still be trimmed if it is
+    # the thing blowing the budget -- keep_tail must not outrank fitting
+    convo = [{"role": "user", "content": "hello"},
+             {"role": "assistant", "content": "hi"}] * 3 + [img_msg(1_700_000)]
+    kept, trimmed = m.compact(convo, budget=budget)
+    check("a huge image in the recent tail is trimmed too",
+          sum(m.msg_chars(x) for x in kept) <= budget,
+          sum(m.msg_chars(x) for x in kept))
+
+    # a normal conversation with a small image is left alone
+    ok_convo = [{"role": "user", "content": "hello"}, img_msg(400)]
+    kept, trimmed = m.compact(ok_convo, budget=budget)
+    check("a small image is left alone", trimmed == 0, trimmed)
+
+    # two big images: both must go, not just the older one
+    kept, trimmed = m.compact([img_msg(900_000, "one"), img_msg(900_000, "two")],
+                              budget=budget)
+    check("several oversized images all get trimmed",
+          sum(m.msg_chars(x) for x in kept) <= budget,
+          sum(m.msg_chars(x) for x in kept))
+
+    # a giant pasted TEXT message was never trimmable either: compact()
+    # only ever touched role=="tool"
+    paste = [{"role": "user", "content": "x" * 2_000_000}]
+    kept, trimmed = m.compact(paste, budget=budget)
+    check("a giant pasted text is trimmed too",
+          sum(m.msg_chars(x) for x in kept) <= budget,
+          sum(m.msg_chars(x) for x in kept))
+    check("and it says it was shortened", "trim" in json.dumps(kept).lower())
 
     if FAILED:
         print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))

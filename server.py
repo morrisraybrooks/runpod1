@@ -961,10 +961,17 @@ def msg_chars(m) -> int:
     if isinstance(content, list):
         total = 0
         for part in content:
+            size = len(json.dumps(part, ensure_ascii=False))
             if _is_image_part(part):
-                total += IMAGE_COST
+                # Measured, never assumed. A flat cost here told compact()
+                # that a 1.2 MB screenshot was 4000 characters, so it was
+                # sent whole and llama.cpp refused the turn:
+                # "request (494886 tokens) exceeds the available context
+                # size (32768)". IMAGE_COST is now only a floor, because
+                # even a tiny picture costs the model more than its bytes.
+                total += max(size, IMAGE_COST)
             else:
-                total += len(json.dumps(part, ensure_ascii=False))
+                total += size
         # the envelope (role, tool_calls, ...) without the content
         rest = {k: v for k, v in m.items() if k != "content"}
         return total + len(json.dumps(rest, ensure_ascii=False))
@@ -1071,6 +1078,44 @@ def compact(messages, budget=None):
             m["content"] = body[:2000] + f"\n(... {len(body)-2000} characters trimmed ...)"
             total -= before - msg_chars(m)
             trimmed += 1
+
+    if total > budget:
+        # Still over. Something single and huge is doing it -- almost always
+        # a pasted screenshot, sometimes a pasted wall of text -- and it may
+        # well be the newest message, which every pass above protects.
+        # Nothing is more recent than the turn failing to send, so the
+        # protection stops here.
+        for i in range(len(out)):
+            if total <= budget:
+                break
+            msg = out[i]
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+
+            if isinstance(content, list) and any(_is_image_part(q) for q in content):
+                before = msg_chars(msg)
+                kept = [q for q in content if not _is_image_part(q)]
+                kept.append({"type": "text",
+                             "text": "(a picture was here. It was too big for this "
+                                     "model's context, so it was left out. Ask for it "
+                                     "again smaller, or describe it in words.)"})
+                msg["content"] = kept
+                total -= before - msg_chars(msg)
+                trimmed += 1
+                continue
+
+            if isinstance(content, str) and len(content) > 4000:
+                before = msg_chars(msg)
+                head = content[:2000]
+                tail = content[-1000:]
+                msg["content"] = (head
+                                  + f"\n(... {len(content) - 3000} characters trimmed: "
+                                    f"this was too long for the model's context ...)\n"
+                                  + tail)
+                total -= before - msg_chars(msg)
+                trimmed += 1
+
     return out, trimmed
 
 # ------------------------------------------------------------------ routes
