@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen Coder</title>
+<style>
+  :root { --bg:#14171c; --panel:#1b1f27; --card:#232834; --line:#333a47;
+          --text:#eef1f6; --muted:#9aa4b5; --accent:#ffb366; --accent2:#7fd1ae; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font-family:system-ui,sans-serif; font-size:20px; }
+  #app { display:flex; height:100vh; }
+  #left { width:38%; min-width:320px; border-right:2px solid var(--line);
+    display:flex; flex-direction:column; }
+  #right { flex:1; display:flex; flex-direction:column; }
+  h2 { font-size:18px; margin:0; padding:12px 16px; color:var(--muted);
+    letter-spacing:.5px; text-transform:uppercase; border-bottom:1px solid var(--line); }
+  #tree { padding:8px 12px; overflow:auto; max-height:34%; border-bottom:2px solid var(--line); }
+  .row { padding:6px 10px; cursor:pointer; border-radius:8px; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; }
+  .row:hover { background:var(--card); }
+  .dir { color:var(--accent2); font-weight:600; }
+  #editorWrap { flex:1; display:flex; flex-direction:column; }
+  #filepath { padding:8px 16px; color:var(--muted); font-size:16px; }
+  textarea { flex:1; width:100%; border:0; resize:none; background:var(--panel);
+    color:var(--text); font-family:ui-monospace,Menlo,Consolas,monospace;
+    font-size:19px; line-height:1.5; padding:14px; outline:none; }
+  #chat { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+  .msg { padding:14px 16px; border-radius:14px; max-width:92%; white-space:pre-wrap;
+    word-wrap:break-word; line-height:1.5; }
+  .user { align-self:flex-end; background:#2b3550; }
+  .bot  { align-self:flex-start; background:var(--card); }
+  .think { align-self:flex-start; background:#191d24; color:#8f9bb0; font-style:italic;
+    font-size:16px; border-left:4px solid #44506a; max-width:92%; padding:12px 14px;
+    border-radius:14px; white-space:pre-wrap; max-height:240px; overflow:auto; }
+  .think b { color:var(--accent2); font-style:normal; display:block; margin-bottom:6px; }
+  .tool { align-self:flex-start; background:#1e2630; color:var(--muted);
+    font-family:ui-monospace,monospace; font-size:15px; border-left:4px solid var(--accent); }
+  #composer { display:flex; gap:10px; padding:14px; border-top:2px solid var(--line); }
+  #input { flex:1; font-size:20px; padding:14px; border-radius:12px; border:1px solid var(--line);
+    background:var(--panel); color:var(--text); }
+  button { font-size:19px; padding:12px 22px; border:0; border-radius:12px;
+    background:var(--accent); color:#1a1a1a; font-weight:700; cursor:pointer; }
+  button.ghost { background:var(--card); color:var(--text); }
+  button:disabled { opacity:.5; cursor:default; }
+  .bar { display:flex; gap:10px; padding:10px 16px; align-items:center;
+    border-bottom:1px solid var(--line); }
+  .bar .sp { flex:1; }
+  #status { color:var(--muted); font-size:15px; padding:0 16px 10px; }
+
+  /* Which window am I in?  Morris repeatedly landed in llama.cpp's own
+     chat page on :8080 -- a bare model with no shell and no GitHub -- and
+     was told, truthfully, that it could do none of this. The two pages
+     must not be mistakable for each other. */
+  #who { display:flex; align-items:center; gap:12px; padding:12px 16px;
+    background:#10202a; border-bottom:2px solid var(--accent2); font-size:18px; }
+  #who b { color:var(--accent2); font-size:21px; }
+  #who .dot { width:12px; height:12px; border-radius:50%; background:#5a6472; }
+  #who .dot.on { background:var(--accent2); }
+
+  /* Quick actions. These run server-side, NOT through the model. */
+  #acts { display:flex; flex-wrap:wrap; gap:10px; padding:12px 16px;
+    border-bottom:1px solid var(--line); }
+  #acts button { font-size:18px; padding:12px 18px; background:var(--card);
+    color:var(--text); border:1px solid var(--line); }
+  #acts button:hover { border-color:var(--accent2); color:var(--accent2); }
+
+  /* The empty state: what this window is for, in plain words. */
+  /* pasted pictures */
+  #pending { display:flex; gap:10px; flex-wrap:wrap; padding:0 14px 10px; }
+  #pending .chip { position:relative; }
+  #pending img { height:84px; border-radius:10px; border:2px solid var(--line);
+    display:block; }
+  #pending .x { position:absolute; top:-8px; right:-8px; width:26px; height:26px;
+    border-radius:50%; background:#c0504a; color:#fff; border:0; font-size:16px;
+    line-height:26px; padding:0; cursor:pointer; font-weight:700; }
+  .msg img { max-width:320px; border-radius:10px; display:block; margin-top:8px; }
+
+  /* file manager */
+  #tree { padding:8px 10px; }
+  #crumbs { padding:8px 14px; font-size:17px; color:var(--muted);
+    border-bottom:1px solid var(--line); word-break:break-all; }
+  #crumbs a { color:var(--accent2); text-decoration:none; cursor:pointer; }
+  #filter { width:100%; font-size:17px; padding:10px 12px; border-radius:10px;
+    border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  .row { display:flex; align-items:center; gap:10px; font-size:19px;
+    padding:9px 10px; }
+  .row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; }
+  .row .sz { color:var(--muted); font-size:15px; }
+  .row.sel { background:var(--card); outline:2px solid var(--accent2); }
+  .row .tw { width:24px; text-align:center; color:var(--muted); flex:0 0 auto; }
+  .row .menu { width:34px; text-align:center; color:var(--muted); flex:0 0 auto;
+    border-radius:8px; font-size:22px; line-height:1; }
+  .row .menu:hover { background:var(--line); color:var(--text); }
+  #tree { max-height:46%; }
+  #empty { padding:18px 14px; color:var(--muted); font-size:18px; line-height:1.5; }
+  #rowMenu { position:fixed; z-index:50; background:var(--panel);
+    border:2px solid var(--line); border-radius:12px; padding:6px;
+    box-shadow:0 10px 30px rgba(0,0,0,.6); min-width:210px; }
+  #rowMenu button { display:block; width:100%; text-align:left; font-size:19px;
+    padding:12px 14px; border:0; border-radius:8px; background:transparent;
+    color:var(--text); cursor:pointer; }
+  #rowMenu button:hover { background:var(--card); }
+  #rowMenu button.danger { color:#ff8a8a; }
+
+  #guide { padding:18px; line-height:1.6; color:var(--text); }
+  #guide h3 { font-size:22px; margin:0 0 10px; color:var(--accent2); }
+  #guide p  { margin:0 0 14px; font-size:19px; }
+  #guide code { background:var(--card); padding:3px 8px; border-radius:6px;
+    font-size:18px; }
+  #guide ul { margin:0 0 14px; padding-left:24px; font-size:19px; }
+  #guide li { margin-bottom:8px; }
+  .tabBtn { padding:8px 14px; font-size:16px; border-radius:8px; }
+  .tabBtn.active { background:var(--card); border-color:var(--accent2); color:var(--accent2); }
+  .tabPanel { display:none; }
+  .tabPanel.active { display:block; }
+  /* Terminal */
+  #terminal { display:flex; flex-direction:column; height:100%; }
+  #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); }
+  #terminalOutput { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,monospace;
+    font-size:17px; line-height:1.5; white-space:pre-wrap; background:var(--panel);
+    border:1px solid var(--line); border-radius:8px; margin:10px 12px; min-height:200px; }
+  #terminalInput { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
+  #terminalInput input { flex:1; font-family:ui-monospace,monospace; font-size:17px; padding:10px 12px;
+    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  #terminalPrompt { color:var(--accent2); font-family:ui-monospace,monospace; font-size:17px; }
+  /* Settings */
+  #settingsPanel { padding:16px; }
+  #settingsPanel h3 { margin:0 0 16px; color:var(--accent2); font-size:22px; }
+  .settingRow { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  .settingRow label { color:var(--muted); font-size:17px; min-width:120px; }
+  .settingRow input, .settingRow select { flex:1; font-size:17px; padding:10px 12px;
+    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  #saveSettings { margin-top:16px; padding:12px 24px; }
+  .cmd-output { color:var(--muted); font-size:15px; white-space:pre-wrap; font-family:ui-monospace,monospace; }
+  .cmd-error { color:#ff8a8a; }
+  .cmd-success { color:#7fd1ae; }
+</style>
+</head>
+<body>
+<div id="login" style="position:fixed;inset:0;background:#14171c;z-index:999;display:none;align-items:center;justify-content:center;flex-direction:column;gap:18px;">
+  <div style="font-size:30px;color:var(--accent);font-weight:800;">Qwen Coder</div>
+  <div style="color:var(--muted);font-size:20px;">Enter your login token</div>
+  <input id="loginToken" type="password" placeholder="token"
+    style="font-size:22px;padding:14px 18px;width:320px;border-radius:12px;border:1px solid #333a47;background:#1b1f27;color:#eef1f6;"
+    onkeydown="if(event.key==='Enter')doLogin();">
+  <button onclick="doLogin()" style="font-size:20px;padding:12px 26px;border:0;border-radius:12px;background:var(--accent);color:#1a1a1a;font-weight:700;cursor:pointer;">Log in</button>
+  <div id="loginErr" style="color:#ff8a8a;min-height:22px;font-size:17px;"></div>
+</div>
+<div id="app">
+  <div id="left">
+    <div class="bar">
+      <strong style="color:var(--accent)">Qwen Coder</strong>
+      <span class="sp"></span>
+      <button class="ghost" onclick="newThing('file')" title="Make a new file">+ File</button>
+      <button class="ghost" onclick="newThing('dir')" title="Make a new folder">+ Folder</button>
+      <button class="ghost" onclick="document.getElementById('upPick').click()" title="Upload a file from this device">↑ Upload</button>
+      <button class="ghost" onclick="refreshTree()" title="Reload the file list">↻</button>
+      <input type="file" id="upPick" multiple style="display:none"
+             onchange="uploadFiles(this.files); this.value='';">
+    </div>
+    <div id="crumbs"></div>
+    <div style="padding:8px 12px;"><input id="filter" placeholder="Filter all files…"
+      oninput="renderTree()"></div>
+    <div id="tree"></div>
+    <div id="editorWrap">
+      <div id="filepath">No file open</div>
+      <textarea id="editor" placeholder="Open a file from the list, or ask the agent to create one."></textarea>
+      <div class="bar">
+        <button class="ghost" onclick="showDiff()">🔀 Git diff</button>
+        <button class="ghost" onclick="undoLast()">↩ Undo write</button>
+        <span class="sp"></span>
+        <button onclick="saveFile()">💾 Save file</button></div>
+    </div>
+  </div>
+  <div id="right">
+    <div id="who">
+      <span class="dot" id="whoDot"></span>
+      <span><b>Tool window</b> &nbsp;shell &middot; files &middot; GitHub</span>
+      <span style="flex:1"></span>
+      <span id="whoModel" style="color:var(--muted);font-size:16px;"></span>
+      <span style="margin-left:16px;">
+        <button class="ghost tabBtn active" data-tab="chat" onclick="switchTab('chat')">Chat</button>
+        <button class="ghost tabBtn" data-tab="terminal" onclick="switchTab('terminal')">Terminal</button>
+        <button class="ghost tabBtn" data-tab="settings" onclick="switchTab('settings')">Settings</button>
+      </span>
+    </div>
+    <div id="acts"></div>
+    <div id="chat" class="tabPanel active"><div id="guide">
+      <h3>This window can actually do things</h3>
+      <p>It runs commands on the pod, edits the files on the left, and
+         reaches GitHub. The other link on the Runpod Monitor card is the
+         bare model &mdash; it has none of that, and will tell you so.</p>
+      <h3>Start here</h3>
+      <ul>
+        <li>Press <b>Get the repo</b> above to pull your work repo down.</li>
+        <li>Then <b>What changed</b> and <b>Push to GitHub</b> do what they say.</li>
+        <li>Those buttons run real commands directly &mdash; they do not ask
+            the model, so they cannot be ignored or misread.</li>
+      </ul>
+      <h3>Or just ask</h3>
+      <p>Type below in plain words, for example
+         <code>read repo/README.md and tell me what this project does</code>.
+         Keep a request to one thing at a time; long chained instructions
+         confuse a small model.</p>
+    </div></div>
+    <div id="terminal" class="tabPanel">
+      <div id="terminalBar">
+        <button onclick="clearTerminal()" class="ghost" title="Clear terminal">🗑</button>
+        <span style="flex:1"></span>
+        <span id="terminalStatus" style="color:var(--muted);font-size:15px;"></span>
+      </div>
+      <div id="terminalOutput"></div>
+      <div id="terminalInput">
+        <span id="terminalPrompt">$</span>
+        <input id="terminalCmd" type="text" placeholder="Type a command..."
+               onkeydown="if(event.key==='Enter'){runCommand();}" autocomplete="off">
+        <button onclick="runCommand()">Run</button>
+      </div>
+    </div>
+    <div id="settingsPanel" class="tabPanel">
+      <h3>Settings</h3>
+      <div class="settingRow">
+        <label for="setModel">Model:</label>
+        <input id="setModel" placeholder="Current model from server">
+      </div>
+      <div class="settingRow">
+        <label for="setWorkspace">Workspace:</label>
+        <input id="setWorkspace" placeholder="/opt/qwen-coder/workspace">
+      </div>
+      <div class="settingRow">
+        <label for="setToken">Token:</label>
+        <input id="setToken" type="password" placeholder="Leave blank to keep current">
+      </div>
+      <div class="settingRow">
+        <label for="setPort">Port:</label>
+        <input id="setPort" type="number" placeholder="8000">
+      </div>
+      <div class="settingRow">
+        <label for="setMaxSteps">Max Steps:</label>
+        <input id="setMaxSteps" type="number" placeholder="40">
+      </div>
+      <div class="settingRow">
+        <label for="setCtxChars">Context Chars:</label>
+        <input id="setCtxChars" type="number" placeholder="120000">
+      </div>
+      <div id="settingsStatus" style="margin-top:16px;color:var(--muted);font-size:16px;"></div>
+      <button id="saveSettings" onclick="saveSettings()">Save Settings</button>
+      <button id="loadSettings" onclick="loadSettings()" class="ghost" style="margin-left:10px;">Reload</button>
+    </div>
+    <div id="status"></div>
+    <div id="pending"></div>
+    <div id="composer">
+      <input id="input" placeholder="Ask the agent to build or change something…"
+             onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
+      <label id="thinkToggle" title="Let the model reason before answering. Much slower."
+        style="display:flex;align-items:center;gap:8px;font-size:17px;color:var(--muted);white-space:nowrap;cursor:pointer;">
+        <input type="checkbox" id="thinkBox" style="width:22px;height:22px;cursor:pointer;"> 🧠 Think
+      </label>
+      <button id="contBtn" class="ghost" style="display:none" onclick="continueRun()">▶ Continue</button>
+      <button class="ghost" onclick="document.getElementById('imgPick').click()"
+              title="Add a picture (or just paste one with Ctrl+V)">🖼 Image</button>
+      <input type="file" id="imgPick" accept="image/*" multiple style="display:none"
+             onchange="addFiles(this.files); this.value='';">
+      <button id="sendBtn" onclick="send()">Send</button>
+    </div>
+  </div>
+</div>
+<script>
+// The token, and why you usually never see the login.
+//
+// localStorage is per ORIGIN, and every pod gets a brand-new hostname, so
+// a remembered token never carries to the next pod: it looked like the
+// page asked for a login every single time. The Runpod Monitor's link now
+// carries the token in the URL FRAGMENT (#t=...), which browsers never
+// send to any server. We take it, keep it, and immediately strip it from
+// the address bar so it does not sit in the visible URL.
+let TOKEN = localStorage.getItem("qc_token") || "";
+(function takeTokenFromLink(){
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  if (!m) return;
+  try { TOKEN = decodeURIComponent(m[1]); } catch (e) { TOKEN = m[1]; }
+  localStorage.setItem("qc_token", TOKEN);
+  // window.history, NOT history: this script declares `let history` for
+  // the chat log further down, and a let shadows the global for the WHOLE
+  // scope. Touching it up here hit the temporal dead zone, threw, and took
+  // the rest of the script with it -- so the buttons never drew and the
+  // token stayed in the address bar.
+  window.history.replaceState(null, "", location.pathname + location.search);
+})();
+function showLogin(msg){
+  document.getElementById("loginErr").textContent = msg || "";
+  document.getElementById("login").style.display = "flex";
+  const i = document.getElementById("loginToken"); i.value = ""; i.focus();
+}
+function doLogin(){
+  const v = document.getElementById("loginToken").value.trim();
+  if(!v) return;
+  TOKEN = v; localStorage.setItem("qc_token", TOKEN);
+  document.getElementById("login").style.display = "none";
+  init();
+}
+let history = [];      // OpenAI-format messages (no system)
+let curFile = null;
+
+const H = () => ({ "x-token": TOKEN, "content-type": "application/json" });
+
+// ---- quick actions ---------------------------------------------------
+// The page asks for the LIST of actions and sends back only a name. It
+// never sends a command, so these buttons cannot become a second shell.
+async function loadActions(){
+  try {
+    const r = await fetch("/api/actions", {headers:H()});
+    if (!r.ok) return;
+    const data = await r.json();
+    const bar = document.getElementById("acts");
+    bar.innerHTML = "";
+    for (const a of data.actions) {
+      const b = document.createElement("button");
+      b.textContent = a.label;
+      b.title = a.hint;
+      b.onclick = () => runAction(a.id, a.label, b);
+      bar.appendChild(b);
+    }
+  } catch (e) { /* a pod still booting: the bar just stays empty */ }
+}
+
+async function runAction(id, label, btn){
+  const g = document.getElementById("guide");
+  if (g) g.remove();
+  bubble(label + "…", "user");
+  if (btn) { btn.disabled = true; }
+  try {
+    const r = await fetch("/api/run", {method:"POST", headers:H(),
+      body: JSON.stringify({action:id})});
+    const data = await r.json();
+    bubble(data.output || "(no output)", "tool");
+    if (id === "get-repo") refreshTree();
+  } catch (e) {
+    bubble("That did not run: " + e, "tool");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function showWho(){
+  try {
+    const r = await fetch("/api/config", {headers:H()});
+    if (!r.ok) return;
+    const c = await r.json();
+    document.getElementById("whoModel").textContent = c.model || "";
+    document.getElementById("whoDot").classList.add("on");
+  } catch (e) {}
+}
+
+// ---- the file browser ------------------------------------------------
+// Keeps the last listing so the filter box can re-draw without going back
+// to the pod for every keystroke.
+let CWD = ".";
+let ENTRIES = [];          // nested rows from /api/tree2
+let OPEN = new Set();      // folder paths the person has expanded
+let SELECTED = ".";        // where "+ File" / "+ Folder" / Upload land
+
+async function refreshTree(path){
+  if (path !== undefined) CWD = path;
+  const r = await fetch("/api/tree2?depth=4&path="+encodeURIComponent(CWD), {headers:H()});
+  if (r.status===401) { badToken(); return; }
+  if (!r.ok) { ENTRIES = []; renderTree(); return; }
+  ENTRIES = (await r.json()).rows || [];
+  renderCrumbs();
+  renderTree();
+}
+
+function renderCrumbs(){
+  const box = document.getElementById("crumbs");
+  box.innerHTML = "";
+  const hop = (label, target) => {
+    const a = document.createElement("a");
+    a.textContent = label; a.onclick = () => { SELECTED = target; refreshTree(target); };
+    box.appendChild(a);
+  };
+  hop("workspace", ".");
+  if (CWD !== ".") {
+    let acc = "";
+    for (const part of CWD.split("/")) {
+      acc = acc ? acc + "/" + part : part;
+      box.appendChild(document.createTextNode(" / "));
+      hop(part, acc);
+    }
+  }
+}
+
+// 1234 -> "1.2 KB". Raw byte counts are noise when you are looking for
+// the big file or the empty one.
+function humanSize(n){
+  if (n === null || n === undefined) return "";
+  if (n < 1024) return n + " B";
+  const u = ["KB","MB","GB"];
+  let v = n / 1024, i = 0;
+  while (v >= 1024 && i < u.length-1) { v /= 1024; i++; }
+  return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + u[i];
+}
+
+function parent(path){
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "." : path.slice(0, i);
+}
+
+// A filter searches the WHOLE tree, not the folder you happen to be in.
+// Looking for a file you cannot find is the main reason to type here.
+function matches(row, q){
+  if (!q) return true;
+  if (row.name.toLowerCase().includes(q)) return true;
+  return (row.children || []).some(c => matches(c, q));
+}
+
+function renderTree(){
+  const q = (document.getElementById("filter").value || "").toLowerCase();
+  const tree = document.getElementById("tree");
+  tree.innerHTML = "";
+
+  if (CWD !== ".") addRow({name:"..", path:parent(CWD), type:"up"}, 0, q);
+
+  const shown = ENTRIES.filter(r => matches(r, q));
+  shown.forEach(r => walk(r, 0, q));
+
+  if (!shown.length) {
+    const d = document.createElement("div");
+    d.id = "empty";
+    d.innerHTML = ENTRIES.length
+      ? "Nothing here matches \u201c" + q + "\u201d."
+      : "Nothing here yet.<br><br>Press <b>Get the repo</b> on the right, "
+        + "or <b>+ File</b> above to start one.";
+    tree.appendChild(d);
+  }
+}
+
+function walk(row, level, q){
+  addRow(row, level, q);
+  const open = OPEN.has(row.path) || (q && row.type === "dir");
+  if (row.type === "dir" && open) {
+    (row.children || []).filter(c => matches(c, q))
+                        .forEach(c => walk(c, level + 1, q));
+  }
+}
+
+function addRow(row, level, q){
+  const d = document.createElement("div");
+  d.className = "row " + (row.type === "dir" ? "dir" : "");
+  if (row.path === SELECTED && row.type === "dir") d.classList.add("sel");
+  d.style.paddingLeft = (10 + level * 22) + "px";
+
+  const tw = document.createElement("span");
+  tw.className = "tw";
+  tw.textContent = row.type === "dir" ? (OPEN.has(row.path) ? "\u25be" : "\u25b8")
+                 : row.type === "up"  ? "" : "";
+  d.appendChild(tw);
+
+  const i = document.createElement("span");
+  i.textContent = row.type === "dir" ? "\ud83d\udcc1"
+                : row.type === "up"  ? "\u2b06" : "\ud83d\udcc4";
+  d.appendChild(i);
+
+  const n = document.createElement("span");
+  n.className = "nm"; n.textContent = row.name; n.title = row.path || row.name;
+  d.appendChild(n);
+
+  const z = document.createElement("span");
+  z.className = "sz"; z.textContent = humanSize(row.size);
+  d.appendChild(z);
+
+  if (row.type !== "up") {
+    const mb = document.createElement("span");
+    mb.className = "menu"; mb.textContent = "\u22ef";
+    mb.title = "More for " + row.name;
+    mb.onclick = (ev) => { ev.stopPropagation(); openRowMenu(ev, row); };
+    d.appendChild(mb);
+  }
+
+  d.onclick = () => {
+    if (row.type === "up") { SELECTED = row.path; refreshTree(row.path); return; }
+    if (row.type === "dir") {
+      SELECTED = row.path;
+      if (OPEN.has(row.path)) OPEN.delete(row.path); else OPEN.add(row.path);
+      renderTree();
+      return;
+    }
+    SELECTED = parent(row.path);
+    openFile(row.path);
+  };
+  document.getElementById("tree").appendChild(d);
+}
+
+// ---- the per-row menu -------------------------------------------------
+function closeRowMenu(){
+  const old = document.getElementById("rowMenu");
+  if (old) old.remove();
+}
+document.addEventListener("click", closeRowMenu);
+
+function openRowMenu(ev, row){
+  closeRowMenu();
+  const box = document.createElement("div");
+  box.id = "rowMenu";
+  const add = (label, fn, danger) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (danger) b.className = "danger";
+    b.onclick = (e) => { e.stopPropagation(); closeRowMenu(); fn(); };
+    box.appendChild(b);
+  };
+  add("\u270f\ufe0f  Rename\u2026", () => renameRow(row));
+  add("\u29c9  Duplicate",           () => fileOp("/api/duplicate", {path: row.path}));
+  if (row.type === "file")
+    add("\u2b07\ufe0f  Download",    () => downloadRow(row));
+  add("\ud83d\uddd1\ufe0f  Delete\u2026", () => deleteRow(row), true);
+  document.body.appendChild(box);
+  const r = ev.target.getBoundingClientRect();
+  box.style.left = Math.min(r.left, window.innerWidth - 230) + "px";
+  box.style.top  = Math.min(r.bottom + 4, window.innerHeight - box.offsetHeight - 10) + "px";
+}
+
+// ---- the operations ---------------------------------------------------
+async function fileOp(url, body){
+  const r = await fetch(url, {method:"POST", headers:H(), body: JSON.stringify(body)});
+  if (r.status === 401) { badToken(); return false; }
+  let msg = "";
+  try { const j = await r.json(); msg = j.message || j.detail || ""; } catch(e) {}
+  if (!r.ok) { alert("That did not work:\n\n" + (msg || r.status)); return false; }
+  setStatus(msg);
+  await refreshTree();
+  return true;
+}
+
+// New things land in the folder you last touched, not always the top.
+function newThing(kind){
+  const where = SELECTED === "." ? "workspace" : SELECTED;
+  const name = prompt("Name of the new " + (kind === "dir" ? "folder" : "file")
+                      + "\n\nIt goes in: " + where);
+  if (!name) return;
+  const path = SELECTED === "." ? name : SELECTED + "/" + name;
+  if (kind === "dir") { OPEN.add(SELECTED); fileOp("/api/mkdir", {path}); }
+  else fileOp("/api/newfile", {path}).then(ok => { if (ok) openFile(path); });
+}
+
+function renameRow(row){
+  const to = prompt("New name or path for:\n\n" + row.path, row.path);
+  if (!to || to === row.path) return;
+  fileOp("/api/rename", {path: row.path, to});
+}
+
+function deleteRow(row){
+  const what = row.type === "dir"
+    ? "the folder \u201c" + row.name + "\u201d and everything inside it"
+    : "\u201c" + row.name + "\u201d";
+  if (!confirm("Delete " + what + "?\n\n" + row.path
+               + "\n\nA copy is kept, so Undo write can bring it back.")) return;
+  fileOp("/api/delete", {path: row.path});
+}
+
+function downloadRow(row){
+  // the token lives in a header, so fetch it and hand the browser a blob
+  fetch("/api/download?path=" + encodeURIComponent(row.path), {headers:H()})
+    .then(r => r.ok ? r.blob() : Promise.reject(r.status))
+    .then(b => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b); a.download = row.name;
+      a.click(); URL.revokeObjectURL(a.href);
+    })
+    .catch(e => alert("Could not download that file: " + e));
+}
+
+async function uploadFiles(files){
+  for (const f of files) {
+    const where = SELECTED === "." ? "." : SELECTED;
+    const r = await fetch("/api/upload?path=" + encodeURIComponent(where)
+                          + "&name=" + encodeURIComponent(f.name),
+                          {method:"POST", headers:H(), body:f});
+    if (r.status === 401) { badToken(); return; }
+    if (!r.ok) { alert("Upload failed for " + f.name); return; }
+    setStatus("Uploaded " + f.name);
+  }
+  refreshTree();
+}
+
+async function openFile(path){
+  const r = await fetch("/api/file?path="+encodeURIComponent(path), {headers:H()});
+  document.getElementById("editor").value = await r.text();
+  document.getElementById("filepath").textContent = path;
+  curFile = path;
+}
+async function saveFile(){
+  if(!curFile){ alert("No file open."); return; }
+  await fetch("/api/file", {method:"POST", headers:H(),
+    body: JSON.stringify({path:curFile, content:document.getElementById("editor").value})});
+  setStatus("Saved "+curFile);
+}
+async function undoLast(){
+  const r = await fetch("/api/backups", {headers:H()});
+  if(r.status===401){ badToken(); return; }
+  const list = (await r.json()).backups || [];
+  if(!list.length){ setStatus("Nothing to undo."); return; }
+  const top = list[0];
+  if(!confirm("Undo the last write to:\n\n"+top.path+"\n\nIt goes back to the version saved at "+top.when+".")) return;
+  const u = await fetch("/api/undo", {method:"POST", headers:H(), body:JSON.stringify({})});
+  const res = await u.json();
+  if(res.ok){
+    bubble("↩ Restored "+res.path+" from "+res.restored_from+"\n("+res.steps_left+" more undo step(s) available for that file)","tool");
+    if(curFile===res.path) openFile(curFile);
+    refreshTree();
+    setStatus("Undone: "+res.path);
+  } else {
+    setStatus("Undo failed: "+(res.detail||"unknown"));
+  }
+}
+
+async function showDiff(){
+  setStatus("Getting git diff…");
+  const r = await fetch("/api/gitdiff", {headers:H()});
+  if(r.status===401){ badToken(); return; }
+  const text = await r.text();
+  bubble("🔀 Git diff (review before committing):\n\n"+text, "tool");
+  setStatus("");
+}
+function badToken(){ localStorage.removeItem("qc_token"); TOKEN=""; showLogin("Bad token — try again."); }
+function setStatus(s){ document.getElementById("status").textContent = s; }
+
+let busyTimer=null, busySince=0, busyWhat="";
+function busy(what){
+  busyWhat=what; busySince=Date.now();
+  if(busyTimer) clearInterval(busyTimer);
+  const tick=()=>{
+    const s=Math.round((Date.now()-busySince)/1000);
+    const mins=Math.floor(s/60), secs=s%60;
+    setStatus(busyWhat+" — "+(mins?mins+"m ":"")+secs+"s");
+  };
+  tick(); busyTimer=setInterval(tick,1000);
+}
+function notBusy(){ if(busyTimer) clearInterval(busyTimer); busyTimer=null; setStatus(""); }
+
+function bubble(text, cls){
+  const d=document.createElement("div"); d.className="msg "+cls; d.textContent=text;
+  document.getElementById("chat").appendChild(d);
+  d.scrollIntoView({behavior:"smooth"});
+  return d;
+}
+
+// ---- pictures --------------------------------------------------------
+// The model on the pod reports vision: true, so a screenshot is often the
+// fastest way to say what is wrong. Paste one with Ctrl+V, drop it on the
+// window, or use the Image button.
+let PENDING = [];           // data URLs waiting to go with the next message
+
+// Shrunk before sending. A phone screenshot is several megabytes, and the
+// model downsamples it anyway: sending the original just makes the pod sit
+// there receiving it.
+const MAX_EDGE = 1280;
+function shrink(file){
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error("could not read that file"));
+    fr.onload = () => {
+      const im = new Image();
+      im.onerror = () => reject(new Error("that file is not an image"));
+      im.onload = () => {
+        let { width: w, height: h } = im;
+        const big = Math.max(w, h);
+        if (big > MAX_EDGE) { const k = MAX_EDGE / big; w = Math.round(w*k); h = Math.round(h*k); }
+        const c = document.createElement("canvas");
+        c.width = w; c.height = h;
+        c.getContext("2d").drawImage(im, 0, 0, w, h);
+        resolve(c.toDataURL("image/jpeg", 0.85));
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+
+async function addFiles(files){
+  for (const f of files) {
+    if (!f || !f.type.startsWith("image/")) continue;
+    try { PENDING.push(await shrink(f)); }
+    catch (e) { bubble("Could not read that picture: " + e.message, "tool"); }
+  }
+  drawPending();
+}
+
+function drawPending(){
+  const box = document.getElementById("pending");
+  box.innerHTML = "";
+  PENDING.forEach((url, i) => {
+    const chip = document.createElement("div"); chip.className = "chip";
+    const img = document.createElement("img"); img.src = url;
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
+    x.title = "Remove this picture";
+    x.onclick = () => { PENDING.splice(i,1); drawPending(); };
+    chip.appendChild(img); chip.appendChild(x); box.appendChild(chip);
+  });
+}
+
+document.addEventListener("paste", e => {
+  const items = (e.clipboardData && e.clipboardData.files) || [];
+  if (items.length) { addFiles(items); e.preventDefault(); }
+});
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+  if (e.dataTransfer && e.dataTransfer.files.length) {
+    addFiles(e.dataTransfer.files); e.preventDefault();
+  }
+});
+
+async function send(){
+  const inp=document.getElementById("input"); const text=inp.value.trim();
+  if(!text && !PENDING.length) return;
+  inp.value="";
+
+  if (PENDING.length) {
+    // OpenAI content-parts form, which llama-server accepts when a vision
+    // projector is loaded.
+    const parts = [{type:"text", text: text || "What do you see here?"}];
+    for (const url of PENDING) parts.push({type:"image_url", image_url:{url}});
+    bubbleWithImages(text, PENDING);
+    history.push({role:"user", content: parts});
+    PENDING = []; drawPending();
+  } else {
+    bubble(text,"user");
+    history.push({role:"user", content:text});
+  }
+  await run();
+}
+
+function bubbleWithImages(text, urls){
+  const d=document.createElement("div"); d.className="msg user";
+  if (text) d.textContent = text;
+  urls.forEach(u => { const i=document.createElement("img"); i.src=u; d.appendChild(i); });
+  const chat=document.getElementById("chat");
+  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
+}
+
+function continueRun(){
+  document.getElementById("contBtn").style.display="none";
+  bubble("continue","user");
+  history.push({role:"user", content:"Continue where you left off. Do not start over."});
+  run();
+}
+
+async function run(){
+  const btn=document.getElementById("sendBtn"); btn.disabled=true; busy("Waiting for the model");
+  document.getElementById("contBtn").style.display="none";
+  let botBubble=null, thinkBubble=null, thinkSpan=null;
+  try{
+    const r = await fetch("/api/chat", {method:"POST", headers:H(),
+      body: JSON.stringify({messages: history,
+                            thinking: document.getElementById("thinkBox").checked})});
+    if(r.status===401){ badToken(); return; }
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    while(true){
+      const {value, done} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      let nl;
+      while((nl = buf.indexOf("\n")) >= 0){
+        const line = buf.slice(0, nl); buf = buf.slice(nl+1);
+        if(!line.trim()) continue;
+        let ev; try{ ev = JSON.parse(line); }catch(e){ continue; }
+        if(ev.type==="text"){
+          thinkBubble = null;
+          if(!botBubble) { botBubble = bubble("", "bot"); busy("Writing"); }
+          botBubble.textContent += ev.delta;
+          botBubble.scrollIntoView({block:"end"});
+        } else if(ev.type==="tool"){
+          botBubble = null; thinkBubble = null;   // next output starts fresh
+          bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args).slice(0,400)+"\n"+(ev.result||"").slice(0,1200),"tool");
+          busy("Step "+(ev.step||"?")+": "+ev.tool);
+        } else if(ev.type==="thinking"){
+          if(!thinkBubble){
+            thinkBubble = bubble("", "think");
+            thinkBubble.innerHTML = "<b>thinking…</b>";
+            thinkSpan = document.createElement("span");
+            thinkBubble.appendChild(thinkSpan);
+          }
+          thinkSpan.textContent += ev.delta;
+          thinkBubble.scrollTop = thinkBubble.scrollHeight;
+          busy("Thinking");
+        } else if(ev.type==="stalled"){
+          thinkBubble=null; botBubble=null;
+          bubble("⚠ "+ev.note,"tool");
+        } else if(ev.type==="note"){
+          setStatus("ℹ "+ev.note);
+        } else if(ev.type==="limit"){
+          botBubble = null;
+          bubble("⏸ "+ev.note,"tool");
+          document.getElementById("contBtn").style.display="";
+        } else if(ev.type==="done"){
+          history = ev.messages;            // keep full tool context
+          refreshTree();                    // files may have changed
+        } else if(ev.type==="error"){
+          bubble("⚠ "+ev.error,"bot");
+        }
+      }
+    }
+  }catch(e){ bubble("⚠ "+e,"bot"); }
+  finally{ btn.disabled=false; notBusy(); }
+}
+
+// Tab switching
+function switchTab(tabName) {
+  const panels = document.querySelectorAll('.tabPanel');
+  panels.forEach(p => p.classList.remove('active'));
+  const buttons = document.querySelectorAll('.tabBtn');
+  buttons.forEach(b => b.classList.remove('active'));
+  document.getElementById(tabName).classList.add('active');
+  event.target.classList.add('active');
+  if (tabName === 'terminal' && !terminalInited) {
+    terminalInited = true;
+    terminalAppend('Terminal ready. Type commands below.\n');
+  }
+  if (tabName === 'settings' && !settingsLoaded) {
+    settingsLoaded = true;
+    loadSettings();
+  }
+}
+
+// Terminal
+let terminalInited = false;
+let cmdHistory = [];
+let cmdIndex = -1;
+
+function terminalAppend(text, cls="") {
+  const output = document.getElementById('terminalOutput');
+  const span = document.createElement('span');
+  span.textContent = text;
+  if (cls) span.className = cls;
+  output.appendChild(span);
+  output.scrollTop = output.scrollHeight;
+}
+
+function clearTerminal() {
+  document.getElementById('terminalOutput').innerHTML = '';
+  document.getElementById('terminalCmd').value = '';
+  document.getElementById('terminalStatus').textContent = '';
+}
+
+async function runCommand() {
+  const input = document.getElementById('terminalCmd');
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  
+  // Add to history
+  cmdHistory.push(cmd);
+  cmdIndex = -1;
+  
+  terminalAppend('$ ' + cmd + '\n', 'cmd-success');
+  input.value = '';
+  document.getElementById('terminalStatus').textContent = 'Running...';
+  
+  try {
+    const r = await fetch('/api/shell', {
+      method: 'POST',
+      headers: H(),
+      body: JSON.stringify({command: cmd})
+    });
+    if (!r.ok) {
+      terminalAppend('Error: ' + r.status + '\n', 'cmd-error');
+      return;
+    }
+    const data = await r.json();
+    if (data.output) terminalAppend(data.output, '');
+    if (data.error) terminalAppend(data.error, 'cmd-error');
+    document.getElementById('terminalStatus').textContent = 'Done';
+    setTimeout(() => document.getElementById('terminalStatus').textContent = '', 2000);
+  } catch (e) {
+    terminalAppend('Connection error: ' + e + '\n', 'cmd-error');
+    document.getElementById('terminalStatus').textContent = '';
+  }
+}
+
+// Settings
+let settingsLoaded = false;
+
+function loadSettings() {
+  document.getElementById('settingsStatus').textContent = 'Loading...';
+  fetch('/api/config', {headers: H()})
+    .then(r => r.json())
+    .then(c => {
+      document.getElementById('setModel').value = c.model || '';
+      document.getElementById('setWorkspace').value = c.workspace || '';
+      document.getElementById('setPort').value = c.port || '';
+      document.getElementById('setMaxSteps').value = c.max_steps || '';
+      document.getElementById('setCtxChars').value = c.ctx_chars || '';
+      // Don't show token in the field
+      document.getElementById('settingsStatus').textContent = 'Loaded';
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
+    })
+    .catch(e => {
+      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
+    });
+}
+
+function saveSettings() {
+  const settings = {
+    model: document.getElementById('setModel').value,
+    workspace: document.getElementById('setWorkspace').value,
+    token: document.getElementById('setToken').value || null,
+    port: parseInt(document.getElementById('setPort').value) || null,
+    max_steps: parseInt(document.getElementById('setMaxSteps').value) || null,
+    ctx_chars: parseInt(document.getElementById('setCtxChars').value) || null
+  };
+  
+  document.getElementById('settingsStatus').textContent = 'Saving...';
+  document.getElementById('saveSettings').disabled = true;
+  
+  fetch('/api/config', {
+    method: 'POST',
+    headers: H(),
+    body: JSON.stringify(settings)
+  })
+    .then(r => {
+      if (!r.ok) throw new Error('Failed to save');
+      return r.json();
+    })
+    .then(data => {
+      document.getElementById('settingsStatus').textContent = 'Saved!';
+      document.getElementById('saveSettings').disabled = false;
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
+      if (settings.token) {
+        localStorage.setItem('qc_token', settings.token);
+        TOKEN = settings.token;
+      }
+    })
+    .catch(e => {
+      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
+      document.getElementById('saveSettings').disabled = false;
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
+    });
+}
+
+function init(){
+  refreshTree();
+  loadActions();
+  showWho();
+  fetch("/api/config",{headers:H()}).then(r=>r.json())
+    .then(c=>{
+      document.getElementById("thinkBox").checked = !!c.thinking;
+      setStatus("Model: "+c.model+(c.thinking?" (thinking on)":""));
+    }).catch(()=>{});
+}
+if(TOKEN){ init(); } else { showLogin(); }
+</script>
+</body>
+</html>

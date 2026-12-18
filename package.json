@@ -1,0 +1,27 @@
+{
+  "name": "runpod1",
+  "version": "1.0.0",
+  "description": "A tiny web-based AI coding tool. One page: file tree + editor + chat. The agent searches, reads and edits files and runs shell commands inside ONE workspace folder, powered by your llama.cpp (OpenAI-compatible) endpoint. Replies stream token-by-token.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/morrisraybrooks/runpod1.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/morrisraybrooks/runpod1/issues"
+  },
+  "homepage": "https://github.com/morrisraybrooks/runpod1#readme",
+  "dependencies": {
+    "@playwright/test": "^1.66.1"
+  }
+}
