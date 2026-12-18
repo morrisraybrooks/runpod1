@@ -316,6 +316,11 @@ window.addEventListener('DOMContentLoaded', () => {
     </div>
     <div id="settingsPanel" class="tabPanel">
       <h3>Settings</h3>
+      <p style="color:var(--muted);margin:0 0 20px;font-size:16px;">Change model, workspace, and token without editing environment variables. Settings take effect immediately.</p>
+      <div class="settingRow">
+        <label for="setBackend">Backend URL:</label>
+        <input id="setBackend" placeholder="e.g., http://localhost:8080/v1">
+      </div>
       <div class="settingRow">
         <label for="setModel">Model:</label>
         <input id="setModel" placeholder="Current model from server">
@@ -325,7 +330,7 @@ window.addEventListener('DOMContentLoaded', () => {
         <input id="setWorkspace" placeholder="/opt/qwen-coder/workspace">
       </div>
       <div class="settingRow">
-        <label for="setToken">Token:</label>
+        <label for="setToken">New Token:</label>
         <input id="setToken" type="password" placeholder="Leave blank to keep current">
       </div>
       <div class="settingRow">
@@ -340,9 +345,19 @@ window.addEventListener('DOMContentLoaded', () => {
         <label for="setCtxChars">Context Chars:</label>
         <input id="setCtxChars" type="number" placeholder="120000">
       </div>
-      <div id="settingsStatus" style="margin-top:16px;color:var(--muted);font-size:16px;"></div>
-      <button id="saveSettings" onclick="saveSettings()">Save Settings</button>
-      <button id="loadSettings" onclick="loadSettings()" class="ghost" style="margin-left:10px;">Reload</button>
+      <div class="settingRow">
+        <label for="setThinking">Thinking Mode:</label>
+        <select id="setThinking">
+          <option value="on">Enabled</option>
+          <option value="off">Disabled</option>
+        </select>
+      </div>
+      <div id="settingsStatus" style="margin-top:16px;color:var(--muted);font-size:16px;min-height:24px;"></div>
+      <div style="display:flex;gap:10px;margin-top:16px;">
+        <button id="saveSettings" onclick="saveSettings()">Save Settings</button>
+        <button id="loadSettings" onclick="loadSettings()" class="ghost">Reload</button>
+        <button onclick="testBackend()" class="ghost">Test Backend</button>
+      </div>
     </div>
     <div id="status"></div>
     <div id="pending"></div>
@@ -931,28 +946,33 @@ function loadSettings() {
   fetch('/api/config', {headers: H()})
     .then(r => r.json())
     .then(c => {
+      document.getElementById('setBackend').value = c.backend || '';
       document.getElementById('setModel').value = c.model || '';
       document.getElementById('setWorkspace').value = c.workspace || '';
       document.getElementById('setPort').value = c.port || '';
       document.getElementById('setMaxSteps').value = c.max_steps || '';
       document.getElementById('setCtxChars').value = c.ctx_chars || '';
+      document.getElementById('setThinking').value = c.thinking ? 'on' : 'off';
       // Don't show token in the field
       document.getElementById('settingsStatus').textContent = 'Loaded';
       setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
     })
     .catch(e => {
       document.getElementById('settingsStatus').textContent = 'Error: ' + e;
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
     });
 }
 
 function saveSettings() {
   const settings = {
-    model: document.getElementById('setModel').value,
-    workspace: document.getElementById('setWorkspace').value,
+    backend: document.getElementById('setBackend').value || null,
+    model: document.getElementById('setModel').value || null,
+    workspace: document.getElementById('setWorkspace').value || null,
     token: document.getElementById('setToken').value || null,
     port: parseInt(document.getElementById('setPort').value) || null,
     max_steps: parseInt(document.getElementById('setMaxSteps').value) || null,
-    ctx_chars: parseInt(document.getElementById('setCtxChars').value) || null
+    ctx_chars: parseInt(document.getElementById('setCtxChars').value) || null,
+    thinking: document.getElementById('setThinking').value
   };
   
   document.getElementById('settingsStatus').textContent = 'Saving...';
@@ -964,13 +984,13 @@ function saveSettings() {
     body: JSON.stringify(settings)
   })
     .then(r => {
-      if (!r.ok) throw new Error('Failed to save');
+      if (!r.ok) throw new Error('Failed to save: ' + r.status);
       return r.json();
     })
     .then(data => {
-      document.getElementById('settingsStatus').textContent = 'Saved!';
+      document.getElementById('settingsStatus').textContent = 'Saved! Changes take effect immediately.';
       document.getElementById('saveSettings').disabled = false;
-      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
       if (settings.token) {
         localStorage.setItem('qc_token', settings.token);
         TOKEN = settings.token;
@@ -981,6 +1001,27 @@ function saveSettings() {
       document.getElementById('saveSettings').disabled = false;
       setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
     });
+}
+
+async function testBackend() {
+  const backend = document.getElementById('setBackend').value;
+  if (!backend) {
+    document.getElementById('settingsStatus').textContent = 'Please enter a backend URL first';
+    return;
+  }
+  document.getElementById('settingsStatus').textContent = 'Testing backend...';
+  try {
+    const r = await fetch(backend + '/models', {headers: H(), timeout: 5000});
+    if (r.ok) {
+      const data = await r.json();
+      const models = data.data || data.models || [];
+      document.getElementById('settingsStatus').textContent = '✓ Backend is reachable. Found ' + models.length + ' model(s)';
+    } else {
+      document.getElementById('settingsStatus').textContent = '✗ Backend responded with error: ' + r.status;
+    }
+  } catch (e) {
+    document.getElementById('settingsStatus').textContent = '✗ Cannot reach backend: ' + e.message;
+  }
 }
 
 function init(){

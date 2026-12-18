@@ -1151,7 +1151,7 @@ def config_get(request: Request):
 async def config_post(request: Request):
     """Save settings."""
     check_auth(request)
-    global MAX_STEPS, CTX_CHARS, PORT, THINKING_DEFAULT, WORKSPACE
+    global MAX_STEPS, CTX_CHARS, PORT, THINKING_DEFAULT, WORKSPACE, MODEL
     body = await request.json()
     
     if "max_steps" in body and body["max_steps"] is not None:
@@ -1164,6 +1164,17 @@ async def config_post(request: Request):
         THINKING_DEFAULT = body["thinking"]
     if "workspace" in body and body["workspace"]:
         WORKSPACE = pathlib.Path(body["workspace"]).resolve()
+    if "model" in body and body["model"] is not None:
+        MODEL = body["model"]
+    if "backend" in body and body["backend"] is not None:
+        # Write to BACKEND_FILE so current_backend() picks it up
+        try:
+            with open(BACKEND_FILE, 'w') as f:
+                f.write(body["backend"])
+            # Clear the model cache since backend changed
+            _model_cache.clear()
+        except Exception as e:
+            return {"status": "error", "message": f"Failed to save backend: {e}"}
     
     return {"status": "ok", "message": "Settings saved"}
 
