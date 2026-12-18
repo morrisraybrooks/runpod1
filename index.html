@@ -808,6 +808,7 @@ function drawPending(){
     x.onclick = () => { PENDING.splice(i,1); drawPending(); };
     chip.appendChild(img); chip.appendChild(x); box.appendChild(chip);
   });
+  // Draw all chips
 }
 
 document.addEventListener("paste", e => {
@@ -832,7 +833,7 @@ async function send(){
     const parts = [{type:"text", text: text || "What do you see here?"}];
     for (const url of PENDING) parts.push({type:"image_url", image_url:{url}});
     bubbleWithImages(text, PENDING);
-    history.push({role:"user", content: parts});
+    history.push({role:"user", content: parts.map(p => JSON.stringify(p, null, 2))});
     PENDING = []; drawPending();
   } else {
     bubble(text,"user");
