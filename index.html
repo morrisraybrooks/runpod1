@@ -111,6 +111,31 @@
     font-size:18px; }
   #guide ul { margin:0 0 14px; padding-left:24px; font-size:19px; }
   #guide li { margin-bottom:8px; }
+  .tabBtn { padding:8px 14px; font-size:16px; border-radius:8px; }
+  .tabBtn.active { background:var(--card); border-color:var(--accent2); color:var(--accent2); }
+  .tabPanel { display:none; }
+  .tabPanel.active { display:block; }
+  /* Terminal */
+  #terminal { display:flex; flex-direction:column; height:100%; }
+  #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); }
+  #terminalOutput { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,monospace;
+    font-size:17px; line-height:1.5; white-space:pre-wrap; background:var(--panel);
+    border:1px solid var(--line); border-radius:8px; margin:10px 12px; min-height:200px; }
+  #terminalInput { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
+  #terminalInput input { flex:1; font-family:ui-monospace,monospace; font-size:17px; padding:10px 12px;
+    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  #terminalPrompt { color:var(--accent2); font-family:ui-monospace,monospace; font-size:17px; }
+  /* Settings */
+  #settingsPanel { padding:16px; }
+  #settingsPanel h3 { margin:0 0 16px; color:var(--accent2); font-size:22px; }
+  .settingRow { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  .settingRow label { color:var(--muted); font-size:17px; min-width:120px; }
+  .settingRow input, .settingRow select { flex:1; font-size:17px; padding:10px 12px;
+    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
+  #saveSettings { margin-top:16px; padding:12px 24px; }
+  .cmd-output { color:var(--muted); font-size:15px; white-space:pre-wrap; font-family:ui-monospace,monospace; }
+  .cmd-error { color:#ff8a8a; }
+  .cmd-success { color:#7fd1ae; }
 </style>
 </head>
 <body>
@@ -155,9 +180,14 @@
       <span><b>Tool window</b> &nbsp;shell &middot; files &middot; GitHub</span>
       <span style="flex:1"></span>
       <span id="whoModel" style="color:var(--muted);font-size:16px;"></span>
+      <span style="margin-left:16px;">
+        <button class="ghost tabBtn active" data-tab="chat" onclick="switchTab('chat')">Chat</button>
+        <button class="ghost tabBtn" data-tab="terminal" onclick="switchTab('terminal')">Terminal</button>
+        <button class="ghost tabBtn" data-tab="settings" onclick="switchTab('settings')">Settings</button>
+      </span>
     </div>
     <div id="acts"></div>
-    <div id="chat"><div id="guide">
+    <div id="chat" class="tabPanel active"><div id="guide">
       <h3>This window can actually do things</h3>
       <p>It runs commands on the pod, edits the files on the left, and
          reaches GitHub. The other link on the Runpod Monitor card is the
@@ -175,6 +205,50 @@
          Keep a request to one thing at a time; long chained instructions
          confuse a small model.</p>
     </div></div>
+    <div id="terminal" class="tabPanel">
+      <div id="terminalBar">
+        <button onclick="clearTerminal()" class="ghost" title="Clear terminal">🗑</button>
+        <span style="flex:1"></span>
+        <span id="terminalStatus" style="color:var(--muted);font-size:15px;"></span>
+      </div>
+      <div id="terminalOutput"></div>
+      <div id="terminalInput">
+        <span id="terminalPrompt">$</span>
+        <input id="terminalCmd" type="text" placeholder="Type a command..."
+               onkeydown="if(event.key==='Enter'){runCommand();}" autocomplete="off">
+        <button onclick="runCommand()">Run</button>
+      </div>
+    </div>
+    <div id="settingsPanel" class="tabPanel">
+      <h3>Settings</h3>
+      <div class="settingRow">
+        <label for="setModel">Model:</label>
+        <input id="setModel" placeholder="Current model from server">
+      </div>
+      <div class="settingRow">
+        <label for="setWorkspace">Workspace:</label>
+        <input id="setWorkspace" placeholder="/opt/qwen-coder/workspace">
+      </div>
+      <div class="settingRow">
+        <label for="setToken">Token:</label>
+        <input id="setToken" type="password" placeholder="Leave blank to keep current">
+      </div>
+      <div class="settingRow">
+        <label for="setPort">Port:</label>
+        <input id="setPort" type="number" placeholder="8000">
+      </div>
+      <div class="settingRow">
+        <label for="setMaxSteps">Max Steps:</label>
+        <input id="setMaxSteps" type="number" placeholder="40">
+      </div>
+      <div class="settingRow">
+        <label for="setCtxChars">Context Chars:</label>
+        <input id="setCtxChars" type="number" placeholder="120000">
+      </div>
+      <div id="settingsStatus" style="margin-top:16px;color:var(--muted);font-size:16px;"></div>
+      <button id="saveSettings" onclick="saveSettings()">Save Settings</button>
+      <button id="loadSettings" onclick="loadSettings()" class="ghost" style="margin-left:10px;">Reload</button>
+    </div>
     <div id="status"></div>
     <div id="pending"></div>
     <div id="composer">
@@ -731,6 +805,138 @@ async function run(){
     }
   }catch(e){ bubble("⚠ "+e,"bot"); }
   finally{ btn.disabled=false; notBusy(); }
+}
+
+// Tab switching
+function switchTab(tabName) {
+  const panels = document.querySelectorAll('.tabPanel');
+  panels.forEach(p => p.classList.remove('active'));
+  const buttons = document.querySelectorAll('.tabBtn');
+  buttons.forEach(b => b.classList.remove('active'));
+  document.getElementById(tabName).classList.add('active');
+  event.target.classList.add('active');
+  if (tabName === 'terminal' && !terminalInited) {
+    terminalInited = true;
+    terminalAppend('Terminal ready. Type commands below.\n');
+  }
+  if (tabName === 'settings' && !settingsLoaded) {
+    settingsLoaded = true;
+    loadSettings();
+  }
+}
+
+// Terminal
+let terminalInited = false;
+let cmdHistory = [];
+let cmdIndex = -1;
+
+function terminalAppend(text, cls="") {
+  const output = document.getElementById('terminalOutput');
+  const span = document.createElement('span');
+  span.textContent = text;
+  if (cls) span.className = cls;
+  output.appendChild(span);
+  output.scrollTop = output.scrollHeight;
+}
+
+function clearTerminal() {
+  document.getElementById('terminalOutput').innerHTML = '';
+  document.getElementById('terminalCmd').value = '';
+  document.getElementById('terminalStatus').textContent = '';
+}
+
+async function runCommand() {
+  const input = document.getElementById('terminalCmd');
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  
+  // Add to history
+  cmdHistory.push(cmd);
+  cmdIndex = -1;
+  
+  terminalAppend('$ ' + cmd + '\n', 'cmd-success');
+  input.value = '';
+  document.getElementById('terminalStatus').textContent = 'Running...';
+  
+  try {
+    const r = await fetch('/api/shell', {
+      method: 'POST',
+      headers: H(),
+      body: JSON.stringify({command: cmd})
+    });
+    if (!r.ok) {
+      terminalAppend('Error: ' + r.status + '\n', 'cmd-error');
+      return;
+    }
+    const data = await r.json();
+    if (data.output) terminalAppend(data.output, '');
+    if (data.error) terminalAppend(data.error, 'cmd-error');
+    document.getElementById('terminalStatus').textContent = 'Done';
+    setTimeout(() => document.getElementById('terminalStatus').textContent = '', 2000);
+  } catch (e) {
+    terminalAppend('Connection error: ' + e + '\n', 'cmd-error');
+    document.getElementById('terminalStatus').textContent = '';
+  }
+}
+
+// Settings
+let settingsLoaded = false;
+
+function loadSettings() {
+  document.getElementById('settingsStatus').textContent = 'Loading...';
+  fetch('/api/config', {headers: H()})
+    .then(r => r.json())
+    .then(c => {
+      document.getElementById('setModel').value = c.model || '';
+      document.getElementById('setWorkspace').value = c.workspace || '';
+      document.getElementById('setPort').value = c.port || '';
+      document.getElementById('setMaxSteps').value = c.max_steps || '';
+      document.getElementById('setCtxChars').value = c.ctx_chars || '';
+      // Don't show token in the field
+      document.getElementById('settingsStatus').textContent = 'Loaded';
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
+    })
+    .catch(e => {
+      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
+    });
+}
+
+function saveSettings() {
+  const settings = {
+    model: document.getElementById('setModel').value,
+    workspace: document.getElementById('setWorkspace').value,
+    token: document.getElementById('setToken').value || null,
+    port: parseInt(document.getElementById('setPort').value) || null,
+    max_steps: parseInt(document.getElementById('setMaxSteps').value) || null,
+    ctx_chars: parseInt(document.getElementById('setCtxChars').value) || null
+  };
+  
+  document.getElementById('settingsStatus').textContent = 'Saving...';
+  document.getElementById('saveSettings').disabled = true;
+  
+  fetch('/api/config', {
+    method: 'POST',
+    headers: H(),
+    body: JSON.stringify(settings)
+  })
+    .then(r => {
+      if (!r.ok) throw new Error('Failed to save');
+      return r.json();
+    })
+    .then(data => {
+      document.getElementById('settingsStatus').textContent = 'Saved!';
+      document.getElementById('saveSettings').disabled = false;
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
+      if (settings.token) {
+        localStorage.setItem('qc_token', settings.token);
+        TOKEN = settings.token;
+      }
+    })
+    .catch(e => {
+      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
+      document.getElementById('saveSettings').disabled = false;
+      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
+    });
 }
 
 function init(){

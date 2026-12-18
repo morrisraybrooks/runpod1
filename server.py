@@ -1128,11 +1128,62 @@ def favicon():
     return PlainTextResponse("", status_code=204)
 
 @app.get("/api/config")
-def config(request: Request):
+def config_get(request: Request):
     check_auth(request)
     return {"model": current_model(), "workspace": str(WORKSPACE),
             "backend": current_backend(), "max_steps": MAX_STEPS,
-            "thinking": THINKING_DEFAULT}
+            "thinking": THINKING_DEFAULT, "port": PORT,
+            "ctx_chars": CTX_CHARS}
+
+
+@app.post("/api/config")
+async def config_post(request: Request):
+    """Save settings."""
+    check_auth(request)
+    global MAX_STEPS, CTX_CHARS, PORT, THINKING_DEFAULT, WORKSPACE
+    body = await request.json()
+    
+    if "max_steps" in body and body["max_steps"] is not None:
+        MAX_STEPS = body["max_steps"]
+    if "ctx_chars" in body and body["ctx_chars"] is not None:
+        CTX_CHARS = body["ctx_chars"]
+    if "port" in body and body["port"] is not None:
+        PORT = body["port"]
+    if "thinking" in body:
+        THINKING_DEFAULT = body["thinking"]
+    if "workspace" in body and body["workspace"]:
+        WORKSPACE = pathlib.Path(body["workspace"]).resolve()
+    
+    return {"status": "ok", "message": "Settings saved"}
+
+
+@app.post("/api/shell")
+async def shell(request: Request):
+    """Execute a shell command."""
+    check_auth(request)
+    body = await request.json()
+    cmd = body.get("command", "")
+    
+    if not cmd or not isinstance(cmd, str):
+        raise HTTPException(400, "Missing or invalid command")
+    
+    # Security: only allow commands in the workspace
+    # For now, we allow any command but with a warning about security
+    # In production, you might want to restrict this further
+    try:
+        result = subprocess.run(
+            cmd, shell=True, cwd=str(WORKSPACE),
+            capture_output=True, text=True, timeout=BASH_TIMEOUT
+        )
+        return {
+            "output": result.stdout,
+            "error": result.stderr,
+            "returncode": result.returncode
+        }
+    except subprocess.TimeoutExpired:
+        return {"error": "Command timed out after " + str(BASH_TIMEOUT) + " seconds", "returncode": -1}
+    except Exception as e:
+        raise HTTPException(500, str(e))
 
 def list_dir_rows(path="."):
     """One row per entry, for the file browser.
