@@ -4,3 +4,6 @@ __pycache__/
 workspace/
 !workspace/.gitkeep
 demo-workspace/
+node_modules
+package-lock.json
+test-results
