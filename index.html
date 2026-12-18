@@ -123,14 +123,8 @@
   .tabPanel.active { display:block; }
   /* Terminal */
   #terminal { display:flex; flex-direction:column; height:100%; }
-  #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); }
-  #terminalOutput { flex:1; overflow:auto; padding:12px 14px; font-family:ui-monospace,monospace;
-    font-size:17px; line-height:1.5; white-space:pre-wrap; background:var(--panel);
-    border:1px solid var(--line); border-radius:8px; margin:10px 12px; min-height:200px; }
-  #terminalInput { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--line); }
-  #terminalInput input { flex:1; font-family:ui-monospace,monospace; font-size:17px; padding:10px 12px;
-    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
-  #terminalPrompt { color:var(--accent2); font-family:ui-monospace,monospace; font-size:17px; }
+  #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel); }
+  #xtermContainer { flex:1; background:#1e1e1e; min-height:400px; }
   /* Settings */
   #settingsPanel { padding:16px; }
   #settingsPanel h3 { margin:0 0 16px; color:var(--accent2); font-size:22px; }
@@ -236,13 +230,13 @@ require(['vs/editor/editor.main'], function() {
          Keep a request to one thing at a time; long chained instructions
          confuse a small model.</p>
     </div></div>
-    <div id="terminal" class="tabPanel">
-      <div id="terminalBar">
-        <button onclick="clearTerminal()" class="ghost" title="Clear terminal">🗑</button>
+    <div id="terminal" class="tabPanel" style="display:flex; flex-direction:column; height:100%;">
+      <div id="terminalBar" style="display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel);">
+        <button onclick="if(xterm) xterm.reset()" class="ghost" title="Clear terminal">🗑</button>
         <span style="flex:1"></span>
         <span id="terminalStatus" style="color:var(--muted);font-size:15px;"></span>
       </div>
-      <div id="xtermContainer" style="flex:1; background:#1e1e1e;"></div>
+      <div id="xtermContainer" style="flex:1; background:#1e1e1e; min-height:400px;"></div>
       <script>
 // Initialize xterm.js
 const xterm = new Terminal({
@@ -891,10 +885,14 @@ function switchTab(tabName) {
   buttons.forEach(b => b.classList.remove('active'));
   document.getElementById(tabName).classList.add('active');
   event.target.classList.add('active');
+  
+  // Initialize terminal when terminal tab is activated
   if (tabName === 'terminal' && !window.terminalInitialized) {
-    window.terminalInitialized = false;
+    window.terminalInitialized = false; // Reset flag
     setTimeout(initTerminal, 50);
   }
+  
+  // Load settings when settings tab is activated
   if (tabName === 'settings' && !settingsLoaded) {
     settingsLoaded = true;
     loadSettings();
@@ -903,57 +901,8 @@ function switchTab(tabName) {
 
 // Terminal
 let terminalInited = false;
-let cmdHistory = [];
-let cmdIndex = -1;
-
-function terminalAppend(text, cls="") {
-  const output = document.getElementById('terminalOutput');
-  const span = document.createElement('span');
-  span.textContent = text;
-  if (cls) span.className = cls;
-  output.appendChild(span);
-  output.scrollTop = output.scrollHeight;
-}
-
-function clearTerminal() {
-  document.getElementById('terminalOutput').innerHTML = '';
-  document.getElementById('terminalCmd').value = '';
-  document.getElementById('terminalStatus').textContent = '';
-}
-
-async function runCommand() {
-  const input = document.getElementById('terminalCmd');
-  const cmd = input.value.trim();
-  if (!cmd) return;
-  
-  // Add to history
-  cmdHistory.push(cmd);
-  cmdIndex = -1;
-  
-  terminalAppend('$ ' + cmd + '\n', 'cmd-success');
-  input.value = '';
-  document.getElementById('terminalStatus').textContent = 'Running...';
-  
-  try {
-    const r = await fetch('/api/shell', {
-      method: 'POST',
-      headers: H(),
-      body: JSON.stringify({command: cmd})
-    });
-    if (!r.ok) {
-      terminalAppend('Error: ' + r.status + '\n', 'cmd-error');
-      return;
-    }
-    const data = await r.json();
-    if (data.output) terminalAppend(data.output, '');
-    if (data.error) terminalAppend(data.error, 'cmd-error');
-    document.getElementById('terminalStatus').textContent = 'Done';
-    setTimeout(() => document.getElementById('terminalStatus').textContent = '', 2000);
-  } catch (e) {
-    terminalAppend('Connection error: ' + e + '\n', 'cmd-error');
-    document.getElementById('terminalStatus').textContent = '';
-  }
-}
+// Terminal is now handled by xterm.js with WebSocket
+// Old command-based terminal functions removed
 
 // Settings
 let settingsLoaded = false;
