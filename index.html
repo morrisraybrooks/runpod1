@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Qwen Coder</title>
+<!-- Monaco Editor -->
+<link rel="stylesheet" data-name="vs/editor/editor.main" href="https://unpkg.com/monaco-editor@latest/min/vs/editor/editor.main.css">
+<!-- xterm.js -->
+<link rel="stylesheet" href="https://unpkg.com/xterm@5/dist/xterm.css">
+<!-- Split.js -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@split.js/splitjs@1.0.0/dist/splitjs.min.css">
 <style>
   :root { --bg:#14171c; --panel:#1b1f27; --card:#232834; --line:#333a47;
           --text:#eef1f6; --muted:#9aa4b5; --accent:#ffb366; --accent2:#7fd1ae; }
@@ -166,12 +172,37 @@
     <div id="tree"></div>
     <div id="editorWrap">
       <div id="filepath">No file open</div>
-      <textarea id="editor" placeholder="Open a file from the list, or ask the agent to create one."></textarea>
+      <div id="monacoEditor" style="flex:1; min-height:300px;"></div>
       <div class="bar">
         <button class="ghost" onclick="showDiff()">🔀 Git diff</button>
         <button class="ghost" onclick="undoLast()">↩ Undo write</button>
         <span class="sp"></span>
         <button onclick="saveFile()">💾 Save file</button></div>
+      <script>
+// Initialize Monaco Editor
+require.config({ paths: { vs: 'https://unpkg.com/monaco-editor@latest/min/vs' } });
+require(['vs/editor/editor.main'], function() {
+    window.monacoEditor = monaco.editor.create(document.getElementById('monacoEditor'), {
+        value: '',
+        language: 'javascript',
+        theme: 'vs-dark',
+        automaticLayout: true,
+        minimap: { enabled: false },
+        fontSize: 17,
+        lineHeight: 24,
+        padding: { top: 14, bottom: 14 },
+        scrollBeyondLastLine: false,
+        wordWrap: 'on',
+        lineNumbers: 'on',
+        roundedSelection: true,
+        scrollbar: { vertical: 'auto', horizontal: 'auto' },
+        find: { addExtraSpaceOnTop: false },
+        glyphMargin: false,
+        folding: true,
+        lineDecorationsWidth: 10
+    });
+});
+      </script>
     </div>
   </div>
   <div id="right">
@@ -211,13 +242,75 @@
         <span style="flex:1"></span>
         <span id="terminalStatus" style="color:var(--muted);font-size:15px;"></span>
       </div>
-      <div id="terminalOutput"></div>
-      <div id="terminalInput">
-        <span id="terminalPrompt">$</span>
-        <input id="terminalCmd" type="text" placeholder="Type a command..."
-               onkeydown="if(event.key==='Enter'){runCommand();}" autocomplete="off">
-        <button onclick="runCommand()">Run</button>
-      </div>
+      <div id="xtermContainer" style="flex:1; background:#1e1e1e;"></div>
+      <script>
+// Initialize xterm.js
+const xterm = new Terminal({
+    cursorBlink: true,
+    fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
+    fontSize: 16,
+    theme: {
+        background: '#1e1e1e',
+        foreground: '#cccccc',
+        cursor: '#ffffff',
+        cursorAccent: '#ffb366',
+    },
+    scrollback: 10000,
+});
+const fitAddon = new FitAddon.FitAddon();
+xterm.loadAddon(fitAddon);
+xterm.open(document.getElementById('xtermContainer'));
+fitAddon.fit();
+
+// Connect to WebSocket for terminal I/O
+function connectTerminal() {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = protocol + '//' + window.location.host + '/api/terminal_ws';
+    const socket = new WebSocket(wsUrl);
+    
+    socket.onopen = () => {
+        xterm.write('\r\n*** Terminal connected ***\r\n');
+        document.getElementById('terminalStatus').textContent = 'Connected';
+    };
+    
+    socket.onclose = () => {
+        xterm.write('\r\n*** Terminal disconnected ***\r\n');
+        document.getElementById('terminalStatus').textContent = 'Disconnected';
+    };
+    
+    socket.onerror = (e) => {
+        xterm.write('\r\n*** Terminal error: ' + e.message + ' ***\r\n');
+        document.getElementById('terminalStatus').textContent = 'Error';
+    };
+    
+    socket.onmessage = (event) => {
+        xterm.write(event.data);
+    };
+    
+    xterm.onData((data) => {
+        socket.send(data);
+    });
+    
+    window.terminalSocket = socket;
+}
+
+// Call when terminal tab is activated
+function initTerminal() {
+    if (!window.terminalInitialized) {
+        window.terminalInitialized = true;
+        connectTerminal();
+    }
+}
+
+// Update tab switching to initialize terminal
+const oldSwitchTab = window.switchTab;
+window.switchTab = function(tabName) {
+    oldSwitchTab(tabName);
+    if (tabName === 'terminal' && !window.terminalInitialized) {
+        setTimeout(initTerminal, 100);
+    }
+};
+      </script>
     </div>
     <div id="settingsPanel" class="tabPanel">
       <h3>Settings</h3>
@@ -951,5 +1044,17 @@ function init(){
 }
 if(TOKEN){ init(); } else { showLogin(); }
 </script>
+<!-- Load Monaco Editor -->
+<script src="https://unpkg.com/monaco-editor@latest/min/vs/loader.min.js"></script>
+<script>
+// Configure Monaco base path
+window.MonacoEnvironment = { getWorkerUrl: () => 'https://unpkg.com/monaco-editor@latest/min/vs/editor/editor.worker.js' };
+</script>
+<!-- Load xterm.js -->
+<script src="https://unpkg.com/xterm@5/dist/xterm.js"></script>
+<script src="https://unpkg.com/@xterm/addon-attach@5/dist/addon-attach.js"></script>
+<script src="https://unpkg.com/@xterm/addon-fit@5/dist/addon-fit.js"></script>
+<!-- Load Split.js -->
+<script src="https://cdn.jsdelivr.net/npm/@split.js/splitjs@1.0.0/dist/splitjs.min.js"></script>
 </body>
 </html>

@@ -36,7 +36,7 @@ import subprocess
 import secrets
 import pathlib
 import requests
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
                                StreamingResponse, FileResponse)
 
@@ -141,6 +141,17 @@ def safe_path(rel: str) -> pathlib.Path:
 def check_auth(request: Request):
     if request.headers.get("x-token", "") != TOKEN:
         raise HTTPException(status_code=401, detail="bad or missing token")
+
+async def check_auth_ws(websocket: WebSocket):
+    """Check auth for WebSocket connections."""
+    # Get token from query params or headers
+    token = websocket.query_params.get("token", "")
+    if not token:
+        # Try to get from cookies or subprotocols
+        token = websocket.headers.get("x-token", "")
+    if token != TOKEN:
+        await websocket.close(code=1008, reason="bad or missing token")
+        raise WebSocketDisconnect("bad or missing token")
 
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip",
                ".gz", ".xz", ".bz2", ".tar", ".7z", ".so", ".o", ".a", ".dylib",
@@ -1709,6 +1720,56 @@ async def chat(request: Request):
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@app.websocket("/api/terminal_ws")
+async def terminal_ws(websocket: WebSocket):
+    """WebSocket endpoint for terminal I/O."""
+    await check_auth_ws(websocket)
+    await websocket.accept()
+    
+    # Spawn a shell process
+    proc = subprocess.Popen(
+        ["/bin/bash"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        cwd=str(WORKSPACE),
+        bufsize=0,
+        preexec_fn=os.setpgrp if hasattr(os, 'setpgrp') else None
+    )
+    
+    try:
+        while True:
+            try:
+                # Read from websocket (client -> server)
+                data = await websocket.receive_text()
+                if data == "CLOSE":
+                    break
+                # Send to shell
+                proc.stdin.write(data.encode() + b'\n')
+                proc.stdin.flush()
+            except WebSocketDisconnect:
+                break
+            except Exception as e:
+                await websocket.send_text(f"\nError receiving data: {e}\n")
+                continue
+            
+            # Read from shell and send to websocket
+            try:
+                line = proc.stdout.readline()
+                if line:
+                    await websocket.send_text(line.decode())
+            except Exception as e:
+                await websocket.send_text(f"\nError reading from shell: {e}\n")
+                break
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except:
+            proc.kill()
+
 
 if __name__ == "__main__":
     import uvicorn
