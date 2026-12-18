@@ -124,7 +124,7 @@
   /* Terminal */
   #terminal { display:flex; flex-direction:column; height:100%; }
   #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel); }
-  #xtermContainer { flex:1; background:#1e1e1e; min-height:400px; }
+  #xtermContainer { flex:1; background:#1e1e1e; min-height:400px; height:100%; }
   /* Settings */
   #settingsPanel { padding:16px; }
   #settingsPanel h3 { margin:0 0 16px; color:var(--accent2); font-size:22px; }
@@ -206,9 +206,9 @@ require(['vs/editor/editor.main'], function() {
       <span style="flex:1"></span>
       <span id="whoModel" style="color:var(--muted);font-size:16px;"></span>
       <span style="margin-left:16px;">
-        <button class="ghost tabBtn active" data-tab="chat" onclick="switchTab('chat')">Chat</button>
-        <button class="ghost tabBtn" data-tab="terminal" onclick="switchTab('terminal')">Terminal</button>
-        <button class="ghost tabBtn" data-tab="settings" onclick="switchTab('settings')">Settings</button>
+        <button class="ghost tabBtn active" data-tab="chat" onclick="switchTab(event, 'chat')">Chat</button>
+        <button class="ghost tabBtn" data-tab="terminal" onclick="switchTab(event, 'terminal')">Terminal</button>
+        <button class="ghost tabBtn" data-tab="settings" onclick="switchTab(event, 'settings')">Settings</button>
       </span>
     </div>
     <div id="acts"></div>
@@ -258,8 +258,13 @@ fitAddon.fit();
 
 // Connect to WebSocket for terminal I/O
 function connectTerminal() {
+    // Close existing connection if any
+    if (window.terminalSocket) {
+        window.terminalSocket.close();
+    }
+    
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = protocol + '//' + window.location.host + '/api/terminal_ws';
+    const wsUrl = protocol + '//' + window.location.host + '/api/terminal_ws' + (TOKEN ? '?token=' + TOKEN : '');
     const socket = new WebSocket(wsUrl);
     
     socket.onopen = () => {
@@ -287,6 +292,26 @@ function connectTerminal() {
     
     window.terminalSocket = socket;
 }
+
+// Connect terminal when tab is shown
+window.addEventListener('DOMContentLoaded', () => {
+  const terminalTab = document.querySelector('.tabBtn[data-tab="terminal"]');
+  if (terminalTab) {
+    terminalTab.addEventListener('click', () => {
+      setTimeout(() => {
+        connectTerminal();
+        if (fitAddon) fitAddon.fit();
+      }, 100);
+    });
+  }
+  
+  // Resize terminal when window resizes
+  window.addEventListener('resize', () => {
+    if (xterm && fitAddon) {
+      fitAddon.fit();
+    }
+  });
+});
       </script>
     </div>
     <div id="settingsPanel" class="tabPanel">
@@ -878,19 +903,13 @@ async function run(){
 }
 
 // Tab switching
-function switchTab(tabName) {
+function switchTab(event, tabName) {
   const panels = document.querySelectorAll('.tabPanel');
   panels.forEach(p => p.classList.remove('active'));
   const buttons = document.querySelectorAll('.tabBtn');
   buttons.forEach(b => b.classList.remove('active'));
   document.getElementById(tabName).classList.add('active');
   event.target.classList.add('active');
-  
-  // Initialize terminal when terminal tab is activated
-  if (tabName === 'terminal' && !window.terminalInitialized) {
-    window.terminalInitialized = false; // Reset flag
-    setTimeout(initTerminal, 50);
-  }
   
   // Load settings when settings tab is activated
   if (tabName === 'settings' && !settingsLoaded) {
