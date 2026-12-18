@@ -293,23 +293,6 @@ function connectTerminal() {
     
     window.terminalSocket = socket;
 }
-
-// Call when terminal tab is activated
-function initTerminal() {
-    if (!window.terminalInitialized) {
-        window.terminalInitialized = true;
-        connectTerminal();
-    }
-}
-
-// Update tab switching to initialize terminal
-const oldSwitchTab = window.switchTab;
-window.switchTab = function(tabName) {
-    oldSwitchTab(tabName);
-    if (tabName === 'terminal' && !window.terminalInitialized) {
-        setTimeout(initTerminal, 100);
-    }
-};
       </script>
     </div>
     <div id="settingsPanel" class="tabPanel">
@@ -908,9 +891,9 @@ function switchTab(tabName) {
   buttons.forEach(b => b.classList.remove('active'));
   document.getElementById(tabName).classList.add('active');
   event.target.classList.add('active');
-  if (tabName === 'terminal' && !terminalInited) {
-    terminalInited = true;
-    terminalAppend('Terminal ready. Type commands below.\n');
+  if (tabName === 'terminal' && !window.terminalInitialized) {
+    window.terminalInitialized = false;
+    setTimeout(initTerminal, 50);
   }
   if (tabName === 'settings' && !settingsLoaded) {
     settingsLoaded = true;
