@@ -39,6 +39,6 @@ module.exports = {
       env: { ...process.env, QWEN_PORT: '8090', QWEN_TOKEN: 'testtoken', QWEN_WORKSPACE: path.join(dir, 'ws'),
              QWEN_BASE_URL: 'http://127.0.0.1:8091/v1', QWEN_BACKEND_FILE: path.join(dir, 'backend'),
              QWEN_BACKUP_DIR: path.join(dir, 'backups'), QWEN_FOLDERS_FILE: path.join(dir, 'folders.json'),
-             HOME: path.join(dir, 'home'), RUNPOD_POD_ID: '' } },
+             HOME: path.join(dir, 'home'), QWEN_BROWSER: process.env.QWEN_BROWSER || process.env.CHROMIUM || '', RUNPOD_POD_ID: '' } },
   ],
 };

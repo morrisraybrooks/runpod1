@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 
+import look
+
 FAMILY = {}
 for _family, _exts in {
         "python": ".py .pyi .pyx",
@@ -91,7 +93,7 @@ def _check_python(d):
     unittest_style = any("TestCase" in s for s in sources.values())
     if pytest_style or unittest_style:
         if _has_pytest(str(d / py) if "/" in py else py):
-            return f"{py} -m pytest -q"
+            return f"{py} -m pytest -q -p no:cacheprovider"
         if unittest_style and not pytest_style:
             runs = [f"{py} -m unittest discover -s {h.name}" for h in homes
                     if any(h in f.parents for f in files)]
@@ -258,12 +260,21 @@ class Turn:
         self.pushed = False         # already sent back once since the last change
         self.rounds = 0             # test runs the harness started by itself
         self.output = ""
+        self.pages = set()          # files changed that a web page is made of
+        self.page_dirty = False     # one changed since the page was last looked at
+        self.page_rounds = 0        # looks the harness took by itself
+        self.page_pushed = False    # already sent back once since the last change
+        self.page_seen = None       # (page, problems, smaller faults, buttons tried)
+        self.pictures = ("", [])    # (tool call, pictures) from the last look
         self.no_undo = ""           # why commands could not be made undoable
 
     def change(self, path: str, new: bool = False):
         """Note that a file was written, moved or deleted. True if it is code."""
         if new:
             self.created.add(path)
+        if look.about_pages(path) and not is_test(path):
+            self.pages.add(path)
+            self.page_dirty, self.page_pushed = True, False
         if not family(path):
             return False
         self.code.add(path)
@@ -285,6 +296,30 @@ class Turn:
         if self.dirty:
             return not self.ran or has_tests()
         return self.passed is False
+
+    def wants_look(self, most_rounds: int, has_page) -> bool:
+        """Whether the page it changed has to be looked at before it stops."""
+        if not self.pages or self.page_pushed or self.page_rounds >= most_rounds:
+            return False
+        if self.page_dirty:
+            return has_page()
+        return bool(self.page_seen and self.page_seen[1])
+
+    def page_verdict(self):
+        """Like verdict(), for the page. None if it was never looked at."""
+        if not self.page_seen:
+            return None
+        page, broken, faults, tried = self.page_seen
+        if self.page_dirty:
+            return False, f"{page} was changed again after it was last looked at."
+        if broken:
+            return False, f"{page} still has {len(broken)} problem(s): " + "; ".join(broken[:4]) + "."
+        seen = f"Opened {page} at computer and phone size"
+        if tried:
+            seen += f" and pressed {tried} button(s)"
+        if faults:
+            return None, f"{seen}. It works, but {len(faults)} thing(s) could be better: " + "; ".join(faults[:3]) + "."
+        return True, seen + ". No problems found."
 
     def verdict(self):
         """(ok, sentence) for the person, from what happened and not from what
