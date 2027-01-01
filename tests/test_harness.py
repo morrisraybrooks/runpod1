@@ -917,6 +917,30 @@ def main():
     check("but not more pictures than it can hold", m.compact(many, budget=budget)[1] > 0)
     del m._SEES[url]
 
+    # Runpod's proxy answers 403 to urllib's default User-Agent, which left
+    # every pod chat with an 8192-token memory and no room for a picture.
+    import http.server, threading
+    class Pod(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_GET(self):
+            ok = "urllib" not in self.headers.get("User-Agent", "")
+            body = json.dumps({"default_generation_settings": {"n_ctx": 131072},
+                               "modalities": {"vision": True}}).encode()
+            self.send_response(200 if ok else 403)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    pod = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pod)
+    threading.Thread(target=pod.serve_forever, daemon=True).start()
+    real_backend = m.current_backend
+    m.current_backend = lambda: f"http://127.0.0.1:{pod.server_port}/v1"
+    kept, trimmed = m.compact([img_msg(500_000)])
+    check("a photo sent to a pod is kept", trimmed == 0, trimmed)
+    check("and the pod's real memory size is used", m.backend_ctx_tokens() == 131072)
+    m.current_backend = real_backend
+    pod.shutdown()
+
     # a giant pasted TEXT message was never trimmable either: compact()
     # only ever touched role=="tool"
     paste = [{"role": "user", "content": "x" * 2_000_000}]
