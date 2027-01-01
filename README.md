@@ -63,6 +63,7 @@ Unmount with ./unmount-camper.sh
 No model needed — the backend is stubbed:
 
     .venv/bin/python tests/test_harness.py
+    .venv/bin/python tests/test_cli.py
 
 ## Needs
 - Start llama.cpp with --jinja so tool calls actually run.
