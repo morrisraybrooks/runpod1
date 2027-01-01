@@ -61,6 +61,21 @@ slips:
 The editor and terminal are loaded from cdn.jsdelivr.net. Without it, files
 open in a plain text box and the terminal is unavailable.
 
+## Use it in a terminal, on a folder on your computer
+Install it once:
+
+    mkdir -p ~/.local/bin && ln -s "$PWD/qwen-coder" ~/.local/bin/qwen-coder
+
+Then, in any folder:
+
+    cd ~/my-project
+    qwen-coder
+
+Your files stay on your computer, and the chat edits them in place. The pod
+only runs the model, though what the model reads is sent to it. No password is
+needed. `qwen-coder ~/my-project` works from anywhere, and `qwen-coder file list`
+or `qwen-coder shell -c "git status"` runs one command in the folder you are in.
+
 ## Run (on the pod)
     export QWEN_TOKEN="pick-a-long-password"
     ./run.sh

@@ -24,9 +24,14 @@ Configuration:
 """
 
 import argparse
+import atexit
 import json
 import os
+import secrets
+import socket
 import sys
+import tempfile
+import time
 import requests
 import subprocess
 import shlex
@@ -103,6 +108,71 @@ def api_stream(endpoint, data=None):
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+# ============================================================ A FOLDER HERE
+
+def fail(message):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def use_folder(path):
+    """Work on a folder on this computer.
+
+    Starts a server of our own for it, which goes away with us. It uses the
+    same pod as the coding page, but needs no password, and can't touch the
+    page's workspace or the pod's own files.
+    """
+    global QWEN_SERVER
+    folder = Path(path).expanduser()
+    if not folder.is_dir():
+        fail(f"there is no folder at {path}")
+    folder = folder.resolve()
+    home = Path.home().resolve()
+    if folder == home or folder in home.parents:
+        fail(f"{folder} is too much to open at once. Pick a folder inside it")
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    token = secrets.token_urlsafe(24)
+    env = dict(os.environ, QWEN_WORKSPACE=str(folder), QWEN_PORT=str(port),
+               QWEN_TOKEN=token, QWEN_PRIVATE="1")
+    log = tempfile.TemporaryFile()
+    # Its own session, or Ctrl-C on a reply would stop the server too.
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "server.py")],
+                            env=env, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                            start_new_session=True)
+
+    def stop():
+        proc.stdin.close()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    atexit.register(stop)
+
+    QWEN_SERVER = f"http://127.0.0.1:{port}"
+    HEADERS["x-token"] = token
+    deadline = time.time() + 60
+    while True:
+        try:
+            requests.get(f"{QWEN_SERVER}/favicon.ico", timeout=5)
+            return folder
+        except requests.exceptions.RequestException:
+            pass
+        if proc.poll() is not None or time.time() > deadline:
+            log.seek(0)
+            fail("the tool could not start:\n" + log.read().decode("utf-8", "replace")[-2000:])
+        time.sleep(0.1)
+
+
+def need_model():
+    health = api_get("/api/health")
+    if not health.get("online"):
+        fail(f"no model to talk to. {health.get('detail', '')}\n"
+             "Start a text pod in Runpod Monitor, wait until it is ready, and try again.")
 
 
 # ============================================================ CHAT
@@ -480,6 +550,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  # Work on a folder on this computer (or use the qwen-coder command)
+  python cli.py --folder ~/my-project chat -i
+
   # Chat mode
   python cli.py chat -p "Hello, how are you?"
   python cli.py chat -i                    # Interactive mode
@@ -516,6 +589,10 @@ Examples:
   export RUNPOD_API_KEY=your_runpod_key
 """
     )
+    
+    parser.add_argument('--folder', type=str, metavar='DIR',
+                        help='Work on this folder on this computer, without the coding page '
+                             'or its password')
     
     subparsers = parser.add_subparsers(dest='command', help='Available commands')
     
@@ -575,6 +652,14 @@ Examples:
     if not args.command:
         parser.print_help()
         return
+    
+    if args.folder is not None:
+        if args.command in ('settings', 'runpod'):
+            parser.error(f"--folder does not go with {args.command}")
+        folder = use_folder(args.folder)
+        if args.command == 'chat':
+            need_model()
+            print(f"Working in {folder}")
     
     # Dispatch to appropriate handler
     if args.command == 'chat':
