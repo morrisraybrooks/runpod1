@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Use the coding tool on a folder on this computer. The files stay here; the
+# pod only runs the model.
+#
+#   qwen-coder                 chat about the folder you are in
+#   qwen-coder ~/my-project    chat about that folder
+#   qwen-coder file list       any cli.py command, on the folder you are in
+here="$(dirname "$(readlink -f "$0")")"
+py="$here/.venv/bin/python"
+[ -x "$py" ] || py=python3
+
+case "${1:-}" in
+  chat|file|shell|action)  exec "$py" "$here/cli.py" --folder "$PWD" "$@" ;;
+  settings|runpod)         exec "$py" "$here/cli.py" "$@" ;;
+  -h|--help)               sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  -*)                      echo "Unknown option $1. Try qwen-coder --help" >&2; exit 2 ;;
+  *)                       exec "$py" "$here/cli.py" --folder "${1:-$PWD}" chat -i ;;
+esac

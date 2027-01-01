@@ -136,7 +136,11 @@ def current_model():
         return name
     return "local-model"                # placeholder; try again next request
 
-print(f"Model: {current_model()}  |  Backend: {current_backend()}  |  Workspace: {WORKSPACE}")
+# Set by cli.py --folder, which runs a server of its own for one folder:
+# reachable from this machine only, and gone when the command line is.
+PRIVATE = bool(os.environ.get("QWEN_PRIVATE"))
+if not PRIVATE:     # asking a pod that is gone for its model takes a while
+    print(f"Model: {current_model()}  |  Backend: {current_backend()}  |  Workspace: {WORKSPACE}")
 print(f"Undo backups: {BACKUP_ROOT}")
 
 app = FastAPI()
@@ -2490,6 +2494,15 @@ async def terminal_ws(websocket: WebSocket):
             pass                    # the page closed it first
 
 
+def stop_with_parent():
+    """Shut down when whoever started us is gone: our stdin closes then,
+    however it ended."""
+    os.read(0, 1)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    if PRIVATE:
+        threading.Thread(target=stop_with_parent, daemon=True).start()
+    uvicorn.run(app, host="127.0.0.1" if PRIVATE else "0.0.0.0", port=PORT)

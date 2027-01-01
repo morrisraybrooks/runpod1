@@ -54,6 +54,10 @@ def main():
     (tmp / "ws" / "a.txt").write_text("hello from a file\n")
     os.environ["QWEN_WORKSPACE"] = str(tmp / "ws")
     os.environ["QWEN_BACKUP_DIR"] = str(tmp / "backups")
+    # never the real ones: these tests must not reach the person's pod
+    os.environ["QWEN_BACKEND_FILE"] = str(tmp / "backend")
+    os.environ["QWEN_FOLDERS_FILE"] = str(tmp / "folders.json")
+    os.environ["QWEN_BASE_URL"] = "http://127.0.0.1:1/v1"
     os.environ["QWEN_TOKEN"] = "testtoken"
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
     srv = load("srv", "server.py")
@@ -250,6 +254,80 @@ def main():
           code == 0 and out.strip() == "made" and (ws / "made.txt").is_file(), (code, out, err))
     code, out, err = run("shell", "-c", "exit 3")
     check("shell passes on the exit code", code == 3, (code, out, err))
+
+    # ---------------- qwen-coder: point it at a folder, no service, no password
+    proj = tmp / "my project"
+    (proj / "sub").mkdir(parents=True)
+    (proj / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+    env = dict(os.environ, PATH=os.path.dirname(sys.executable) + ":" + os.environ["PATH"])
+    # Only a wrong turn would use these: the folder must win over both.
+    env.update(QWEN_SERVER="http://127.0.0.1:1", QWEN_WORKSPACE=str(ws))
+    del env["QWEN_TOKEN"]
+
+    def qwen(*args, cwd=proj, typed=""):
+        p = subprocess.run([str(ROOT / "qwen-coder"), *args], env=env, cwd=cwd,
+                           input=typed, capture_output=True, text=True, timeout=90)
+        return p.returncode, p.stdout, p.stderr
+
+    def leftovers():
+        """Private servers still running."""
+        out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+        return [l for l in out.splitlines() if str(ROOT / "server.py") in l]
+
+    code, out, err = qwen("file", "list")
+    check("qwen-coder works on the current folder",
+          code == 0 and "calc.py" in out and "made.txt" not in out, (code, out, err))
+    code, out, err = qwen("file", "write", "--path", "new.txt", "--content", "mine")
+    check("files it writes land in that folder",
+          code == 0 and (proj / "new.txt").read_text() == "mine", (code, out, err))
+
+    code, out, err = qwen()
+    check("without a model the chat says so and stops",
+          code == 1 and "Runpod Monitor" in err, (code, out, err))
+
+    model_port = socket.socket()
+    model_port.bind(("127.0.0.1", 0))
+    port = model_port.getsockname()[1]
+    model_port.close()
+    fake = subprocess.Popen([sys.executable, str(ROOT / "tests" / "fake_model.py"), str(port)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.05)
+        (tmp / "backend").write_text("http://127.0.0.1:%d/v1" % port)
+
+        code, out, err = qwen(str(proj), cwd=tmp, typed="please edit it\nquit\n")
+        check("a chat pointed at a folder edits the files in it",
+              code == 0 and "# checked" in (proj / "calc.py").read_text(), (code, out, err))
+        check("and says which folder it is using", str(proj) in out, out)
+        check("its server is gone afterwards", not leftovers(), leftovers())
+
+        # closing the terminal kills the tool without letting it tidy up
+        p = subprocess.Popen([str(ROOT / "qwen-coder")], env=env, cwd=proj, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+        while "Interactive" not in (p.stdout.readline() or "Interactive"):
+            pass
+        running = leftovers()
+        p.kill()
+        p.wait()
+        deadline = time.time() + 10
+        while leftovers() and time.time() < deadline:
+            time.sleep(0.1)
+        check("and gone even if the tool is killed",
+              len(running) == 1 and not leftovers(), (running, leftovers()))
+    finally:
+        fake.kill()
+        fake.wait()
+
+    code, out, err = qwen(str(tmp / "nowhere"))
+    check("a folder that isn't there is an error, and is not created",
+          code == 1 and "no folder" in err and not (tmp / "nowhere").exists(), (code, out, err))
+    code, out, err = qwen(str(pathlib.Path.home()))
+    check("a whole home folder is refused", code == 1 and "inside it" in err, (code, out, err))
 
     server.should_exit = True
     if FAILED:
