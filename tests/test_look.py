@@ -178,6 +178,10 @@ look._draw.clear()
 project({"index.html": GOOD.replace("</h1>", "</h1><b style='position:absolute;top:30px;left:20px;pointer-events:none'>Label</b>")})
 check("words over other words are found", "on top of each other" in m.tool_check_page("index.html"))
 
+project({"index.html": GOOD.replace("</body>", "<div style='position:fixed;inset:0;background:#fff'><label>Password <input></label></div></body>")})
+told = m.tool_check_page("index.html")
+check("a full-screen login box is not blamed for covering the page", "on top of" not in told, told)
+
 # ------------------------------------------------ no browser
 project({})
 real, look.find_browser = look.find_browser, lambda: ""

@@ -228,7 +228,11 @@ MEASURE = r"""((phone) => {
   const light = c => { const f = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); };
   const behind = e => { for (; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none') return null;
     const c = rgb(s.backgroundColor); if (!c) return null; if (c[3] === 1) return c; if (c[3] > 0) return null; } return [255, 255, 255, 1]; };
-  const all = [...document.body.querySelectorAll('*')].slice(0, 4000).filter(seen);
+  // A login box or dialog that fills the screen hides what is behind it on purpose.
+  let sheet = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  for (; sheet; sheet = sheet.parentElement) { const r = sheet.getBoundingClientRect();
+    if (sheet.matches('dialog') || (getComputedStyle(sheet).position === 'fixed' && r.width * r.height > .8 * innerWidth * innerHeight && sheet.querySelector('button, input, a[href]'))) break; }
+  const all = [...(sheet || document.body).querySelectorAll('*')].slice(0, 4000).filter(seen);
   const wide = document.documentElement.clientWidth;     // innerWidth grows when a phone zooms out to fit
   const page = document.documentElement.scrollWidth;
   if (page > wide + 2) {
