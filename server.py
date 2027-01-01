@@ -500,6 +500,7 @@ def budget_chars(n_ctx_tokens: int) -> int:
 
 
 _CTX_CACHE = {}
+_SEES = {}               # backend url -> whether its model can see pictures
 
 
 def backend_ctx_tokens(default=8192):
@@ -512,12 +513,16 @@ def backend_ctx_tokens(default=8192):
     if url in _CTX_CACHE:
         return _CTX_CACHE[url]
     try:
-        import urllib.request
         props = url.rstrip("/")
         if props.endswith("/v1"):
             props = props[:-3]
-        with urllib.request.urlopen(props.rstrip("/") + "/props", timeout=10) as r:
-            d = json.loads(r.read().decode("utf-8", "replace"))
+        # Not urllib: a pod's web address may refuse its default User-Agent.
+        r = requests.get(props.rstrip("/") + "/props", timeout=10)
+        r.raise_for_status()
+        d = r.json()
+        sees = (d.get("modalities") or {}).get("vision")
+        if sees is not None:
+            _SEES[url] = bool(sees)
         n = int(d.get("default_generation_settings", {}).get("n_ctx") or 0)
     except Exception:
         n = 0
@@ -1443,6 +1448,16 @@ SYSTEM_PROMPT = (
 # picture into a fixed block of image tokens. So it is costed at a flat
 # rate, in the same ballpark as what it actually occupies.
 IMAGE_COST = 4000
+# What a picture costs a model that can see it. llama.cpp turns it into at most
+# 4096 tokens, however many bytes it has. Counting the bytes threw away ordinary
+# photos as "too big".
+SEEN_IMAGE_COST = 12000
+
+
+def image_cost(size: int) -> int:
+    if _SEES.get(current_backend()):
+        return SEEN_IMAGE_COST
+    return max(size, IMAGE_COST)
 
 
 def _is_image_part(part) -> bool:
@@ -1464,7 +1479,7 @@ def msg_chars(m) -> int:
                 # "request (494886 tokens) exceeds the available context
                 # size (32768)". IMAGE_COST is now only a floor, because
                 # even a tiny picture costs the model more than its bytes.
-                total += max(size, IMAGE_COST)
+                total += image_cost(size)
             else:
                 total += size
         # the envelope (role, tool_calls, ...) without the content
@@ -1504,8 +1519,9 @@ def compact(messages, budget=None):
     # Fit the model that is actually serving, not a fixed guess. An
     # explicit QWEN_CTX_CHARS still wins, for a person who knows better.
     if budget is None:
+        held = backend_ctx_tokens()     # also learns whether it sees pictures
         budget = (CTX_CHARS if os.environ.get("QWEN_CTX_CHARS")
-                  else min(CTX_CHARS, budget_chars(backend_ctx_tokens())))
+                  else min(CTX_CHARS, budget_chars(held)))
     total = sum(msg_chars(m) for m in messages)
     if total <= budget:
         return messages, 0

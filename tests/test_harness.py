@@ -305,6 +305,7 @@ def main():
             if self.payload is None:
                 raise ValueError("no json")
             return self.payload
+    real_get = m.requests.get
     m.requests.get = lambda url, timeout=10: FakeResp(backends[url.rsplit("/models", 1)[0]])
     check("model id read from an OpenAI-shaped /models", m.current_model() == "model-a")
     state["url"] = "http://pod-b/v1"
@@ -907,6 +908,40 @@ def main():
     check("several oversized images all get trimmed",
           sum(m.msg_chars(x) for x in kept) <= budget,
           sum(m.msg_chars(x) for x in kept))
+
+    # a model that sees pictures pays per picture, not per byte
+    url = m.current_backend()
+    m._SEES[url] = True
+    kept, trimmed = m.compact([img_msg(1_700_000)], budget=budget)
+    check("a photo is kept for a model that can see", trimmed == 0, trimmed)
+    many = [{"role": "user", "content": [img_msg(900_000)["content"][1]] * 40}]
+    check("but not more pictures than it can hold", m.compact(many, budget=budget)[1] > 0)
+    del m._SEES[url]
+
+    # Runpod's proxy answers 403 to urllib's default User-Agent, which left
+    # every pod chat with an 8192-token memory and no room for a picture.
+    import http.server, threading
+    class Pod(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_GET(self):
+            ok = "urllib" not in self.headers.get("User-Agent", "")
+            body = json.dumps({"default_generation_settings": {"n_ctx": 131072},
+                               "modalities": {"vision": True}}).encode()
+            self.send_response(200 if ok else 403)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    pod = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pod)
+    threading.Thread(target=pod.serve_forever, daemon=True).start()
+    real_backend = m.current_backend
+    fake_get, m.requests.get = m.requests.get, real_get    # an earlier test replaced it
+    m.current_backend = lambda: f"http://127.0.0.1:{pod.server_port}/v1"
+    kept, trimmed = m.compact([img_msg(500_000)])
+    check("a photo sent to a pod is kept", trimmed == 0, trimmed)
+    check("and the pod's real memory size is used", m.backend_ctx_tokens() == 131072)
+    m.current_backend, m.requests.get = real_backend, fake_get
+    pod.shutdown()
 
     # a giant pasted TEXT message was never trimmable either: compact()
     # only ever touched role=="tool"
