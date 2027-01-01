@@ -91,7 +91,7 @@ test('a picture file is refused instead of opened as text', async ({ page }) => 
 
 test('make, rename and delete a file', async ({ page }) => {
   await page.click('#addBtn'); await page.click('#menu >> text=New file');
-  await page.fill('#askInput', 'notes.txt'); await page.click('#askYes');
+  await page.fill('#newName', 'notes.txt'); await page.press('#newName', 'Enter');
   await expect(page.locator('.tab.cur')).toContainText('notes.txt');
   await page.click('[aria-label="More for notes.txt"]'); await page.click('#menu >> text=Rename or move');
   await page.fill('#askInput', 'todo.txt'); await page.click('#askYes');
@@ -222,4 +222,30 @@ test('a past chat can be opened again', async ({ page }) => {
   await expect(page.locator('#hello')).toBeVisible();
   await page.click('#pastBtn'); await page.click('#menu >> text=explain this');
   await expect(page.locator('.ai h4')).toBeVisible();
+});
+
+test('search finds files and folders at any depth', async ({ page }) => {
+  fs.mkdirSync(path.join(WS, 'a/b/c/d/e/widgets'), { recursive: true });
+  fs.writeFileSync(path.join(WS, 'a/b/c/d/e/widget.py'), 'w = 1\n');
+  await page.fill('#filter', 'WIDGET');
+  await expect(page.locator('#tree .row')).toHaveCount(2);
+  await expect(file(page, 'widget.py')).toContainText('a/b/c/d/e');
+  await file(page, 'widget.py').click();
+  await expect(page.locator('.tab.cur')).toContainText('widget.py');
+  await file(page, 'widgets').click();                  // a folder is shown in place
+  await expect(page.locator('#filter')).toHaveValue('');
+  await expect(page.locator('#tree .row.cur .open[title="a/b/c/d/e/widgets"]')).toBeVisible();
+  await page.fill('#filter', 'zzz');
+  await expect(page.locator('#tree')).toContainText('No file or folder');
+});
+
+test('a new folder can be put anywhere by searching', async ({ page }) => {
+  await page.click('#addBtn'); await page.click('#menu >> text=New folder');
+  await page.fill('#newName', 'util');
+  await page.fill('#newFind', 'main.c');                // a file stands for its folder
+  await page.click('#newList >> text=main.cpp');
+  await expect(page.locator('#newWhere')).toHaveText('src');
+  await page.click('#create >> text=Create');
+  await expect(page.locator('#tree .row.cur .open')).toHaveAttribute('title', 'src/util');
+  expect(fs.statSync(path.join(WS, 'src/util')).isDirectory()).toBe(true);
 });

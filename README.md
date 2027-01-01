@@ -43,6 +43,8 @@ slips:
 - **Chat** keeps the whole conversation, survives a reload, and keeps your
   last 20 chats in the browser. **Stop** ends the reply and any command it
   is running; the model still remembers what it had done.
+- **Files** searches every file and folder in the workspace by name. New file
+  and New folder have the same search, to choose where it goes.
 - **Editor** opens several files in tabs and saves with Ctrl+S. If a file
   changed on disk since you opened it, it asks before replacing it.
 - **Changes** shows everything that differs from the last commit.

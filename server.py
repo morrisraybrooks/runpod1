@@ -1381,11 +1381,35 @@ def tree_rows(path=".", depth=3, _level=0):
     return rows
 
 
+def find_names(q: str, limit: int = 200):
+    """Files and folders anywhere in the workspace whose name contains q.
+    With a slash in q, the whole path is matched instead. Best matches first:
+    the exact name, then names that start with q, then the rest."""
+    q = q.strip().lower()
+    hits = []
+    if not q:
+        return hits
+    for dirpath, dirnames, filenames in os.walk(WORKSPACE):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        at = pathlib.Path(dirpath)
+        for names, kind in ((dirnames, "dir"), (filenames, "file")):
+            for name in names:
+                path = rel(at / name)
+                if q in (path if "/" in q else name).lower():
+                    hits.append({"name": name, "path": path, "type": kind})
+    def rank(h):
+        n = h["name"].lower()
+        return (n != q, not n.startswith(q), h["path"].count("/"), h["path"].lower())
+    return sorted(hits, key=rank)[:limit]
+
+
 def op_mkdir(path: str) -> str:
     p = safe_path(path)
     if p == WORKSPACE:
         raise ValueError("that is the workspace itself")
-    p.mkdir(parents=True, exist_ok=True)
+    if p.is_dir():
+        return f"folder {path} was already there"
+    p.mkdir(parents=True)
     return f"created folder {path}"
 
 
@@ -1474,6 +1498,12 @@ def tree2(request: Request, path: str = ".", depth: int = 3):
         return JSONResponse({"path": path, "rows": tree_rows(path, max(1, min(depth, 6)))})
     except Exception as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/find")
+def api_find(request: Request, q: str = ""):
+    check_auth(request)
+    return {"rows": find_names(q)}
 
 
 def _op_endpoint(fn, *args):

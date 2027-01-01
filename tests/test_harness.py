@@ -434,6 +434,17 @@ def main():
     check("the file list survives odd links", "out" in names and "broken" in names, names)
     (ws / "out").unlink(); (ws / "broken").unlink()
 
+    # ---- search by name ----------------------------------------------------
+    (ws / "deep/er/calcs").mkdir(parents=True)
+    (ws / "deep/er/my_calc.txt").write_text("")
+    (ws / "node_modules").mkdir(); (ws / "node_modules/calc.js").write_text("")
+    hits = [h["path"] for h in m.find_names("CALC")]
+    check("search finds files and folders, best first",
+          "deep/er/calcs" in hits and hits[-1] == "deep/er/my_calc.txt", hits)
+    check("search leaves out node_modules", not any("node_modules" in h for h in hits), hits)
+    check("a slash searches the path", [h["path"] for h in m.find_names("er/my")] == ["deep/er/my_calc.txt"])
+    m.shutil.rmtree(ws / "node_modules"); m.shutil.rmtree(ws / "deep")
+
     # ---- a slow turn keeps the connection awake --------------------------
     import asyncio as _aio
     def quiet():

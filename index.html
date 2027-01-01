@@ -88,6 +88,7 @@
   .row button:hover { background:transparent; }
   .row .nm { overflow:hidden; text-overflow:ellipsis; }
   .row .dir { font-weight:600; }
+  .row small { display:block; color:var(--muted); font-weight:400; line-height:1.2; overflow:hidden; text-overflow:ellipsis; text-align:left; }
   .row svg { color:var(--muted); }
   .row .tw { width:1rem; height:1rem; transition:transform .12s; }
   .row .tw.on { transform:rotate(90deg); }
@@ -230,6 +231,11 @@
   #settings .hint:last-of-type { margin-bottom:0; }
   dialog label { display:block; margin:1rem 0 .3rem; font-weight:600; }
   dialog .hint { margin:.3rem 0 0; font-size:.9rem; }
+  #newAt { margin:0 0 .4rem; } #newAt strong { color:var(--text); } #newTop { color:var(--accent); }
+  #newList { max-height:15rem; overflow:auto; margin-top:.4rem; }
+  #newList button { display:flex; width:100%; justify-content:flex-start; text-align:left; }
+  #newList small { display:block; color:var(--muted); line-height:1.2; } #newList svg { color:var(--muted); }
+  #newList p { margin:.6rem 0; }
   #setMsg { min-height:1.5em; margin:1rem 0 0; color:var(--text); }
   #login { position:fixed; inset:0; z-index:90; background:var(--bg); display:flex; align-items:center;
     justify-content:center; padding:1rem; }
@@ -309,7 +315,7 @@
       <input type="file" id="upPick" multiple hidden>
     </div>
     <div id="crumbs" hidden></div>
-    <div id="filterWrap"><input class="field" id="filter" type="search" placeholder="Filter by name" aria-label="Filter files by name"></div>
+    <div id="filterWrap"><input class="field" id="filter" type="search" placeholder="Search files and folders" aria-label="Search files and folders by name"></div>
     <div id="tree"></div>
   </section>
   <div class="gutter" id="gutFiles" role="separator" aria-orientation="vertical" aria-label="Resize the file list" tabindex="0"></div>
@@ -372,6 +378,17 @@
   <h2 id="askTitle"></h2><p id="askBody"></p>
   <input class="field" id="askInput" autocomplete="off" spellcheck="false" aria-labelledby="askTitle">
   <div class="btns"><button class="edge" type="button" id="askNo">Cancel</button><button id="askYes" type="submit"></button></div>
+</form></dialog>
+
+<dialog id="create" aria-labelledby="newTitle"><form id="newForm">
+  <h2 id="newTitle"></h2>
+  <label for="newName">Name</label>
+  <input class="field" id="newName" autocomplete="off" spellcheck="false">
+  <label for="newFind">Where it goes</label>
+  <p id="newAt">In <strong id="newWhere"></strong> <button type="button" id="newTop">Use the top folder</button></p>
+  <input class="field" id="newFind" type="search" autocomplete="off" spellcheck="false" placeholder="Search files and folders">
+  <div id="newList"></div>
+  <div class="btns"><button type="button" class="edge" id="newNo">Cancel</button><button class="main">Create</button></div>
 </form></dialog>
 
 <dialog id="settings" aria-labelledby="setTitle"><form id="setForm">
@@ -624,12 +641,12 @@ async function refreshTree(path){
     oops(e); return;
   }
   renderTree(); drawStarts();
+  if (FOUND) findFiles();          // names may have changed under the search
 }
 
-const matches = (row, q) => row.name.toLowerCase().includes(q) || (row.children || []).some(c => matches(c, q));
-
 function renderTree(){
-  const q = $("filter").value.trim().toLowerCase(), tree = $("tree"), top = tree.scrollTop;
+  const tree = $("tree"), top = tree.scrollTop;
+  if (FOUND) { drawFound(); return; }
   tree.replaceChildren();
   const box = $("crumbs"); box.replaceChildren(); box.hidden = CWD === ".";
   const hop = (label, to) => box.append(el("button", {onclick: () => refreshTree(to)}, label));
@@ -638,10 +655,9 @@ function renderTree(){
 
   const walk = (rows, level) => {
     for (const r of rows) {
-      if (r.name === ".git" || q && !matches(r, q)) continue;
-      const inside = q && (r.children || []).some(c => matches(c, q));
-      addRow(r, level, OPEN.has(r.path) || inside);
-      if (r.type === "dir" && (OPEN.has(r.path) || inside)) {
+      if (r.name === ".git") continue;
+      addRow(r, level, OPEN.has(r.path));
+      if (r.type === "dir" && OPEN.has(r.path)) {
         if (r.children) walk(r.children, level + 1);
         else loadChildren(r);
       }
@@ -649,8 +665,44 @@ function renderTree(){
   };
   walk(ENTRIES, 0);
   if (!tree.children.length)
-    tree.append(el("div", {class:"none"}, el("p", {}, ENTRIES.length ? "No file name matches “" + q + "”." : "This folder is empty. Use + to add a file, or run Get the repo from Commands.")));
+    tree.append(el("div", {class:"none"}, el("p", {}, "This folder is empty. Use + to add a file, or run Get the repo from Commands.")));
   tree.scrollTop = top;
+}
+
+// ---- search: the whole workspace, files and folders, by name
+let FOUND = null;                // search results, or null when not searching
+function searcher(input, show){  // asks the server once typing pauses
+  let wait, n = 0;
+  return () => {
+    clearTimeout(wait);
+    const q = input.value.trim(), mine = ++n;
+    if (!q) { show(null); return; }
+    wait = setTimeout(async () => {
+      try { const rows = (await getJSON("/api/find?q=" + encodeURIComponent(q))).rows; if (mine === n) show(rows); }
+      catch (e) { oops(e); }
+    }, 150);
+  };
+}
+function drawFound(){
+  const tree = $("tree"), top = tree.scrollTop;
+  $("crumbs").hidden = true; tree.replaceChildren();
+  for (const r of FOUND) addRow(r, 0, false, parent(r.path));
+  if (!FOUND.length) tree.append(el("div", {class:"none"}, el("p", {}, "No file or folder has that in its name.")));
+  tree.scrollTop = top;
+}
+// Leave the search and show this folder where it lives in the tree.
+async function reveal(path){
+  $("filter").value = ""; findFiles();
+  if (path === ".") { SELECTED = "."; renderTree(); return; }
+  const parts = path.split("/");
+  parts.forEach((_, i) => OPEN.add(parts.slice(0, i + 1).join("/")));
+  await refreshTree(".");           // it may be newer than the list
+  SELECTED = path; renderTree();
+  for (let i = 0; i < 20; i++) {       // deep folders load as they open
+    const b = [...document.querySelectorAll("#tree .open")].find(x => x.title === path);
+    if (b) { b.scrollIntoView({block:"center"}); b.focus(); return; }
+    await new Promise(r => setTimeout(r, 100));
+  }
 }
 
 async function loadChildren(row){
@@ -661,18 +713,19 @@ async function loadChildren(row){
   renderTree();
 }
 
-function addRow(row, level, open){
+function addRow(row, level, open, where){
   const dir = row.type === "dir";
   const line = el("div", {class: "row" + ((dir ? row.path === SELECTED : row.path === CUR) ? " cur" : "")});
   const b = el("button", {class:"open", title:row.path, onclick: () => {
     if (!dir) { SELECTED = parent(row.path); openFile(row.path); return; }
+    if (where) { reveal(row.path); return; }
     SELECTED = row.path;
     OPEN.has(row.path) ? OPEN.delete(row.path) : OPEN.add(row.path);
     renderTree();
     [...document.querySelectorAll("#tree .open")].find(x => x.title === row.path)?.focus();
-  }}, dir ? icon("right", "tw" + (open ? " on" : "")) : el("span", {class:"tw"}), icon(dir ? "folder" : "file"),
-      el("span", {class: "nm" + (dir ? " dir" : "")}, row.name));
-  if (dir) b.setAttribute("aria-expanded", !!open);
+  }}, where ? null : dir ? icon("right", "tw" + (open ? " on" : "")) : el("span", {class:"tw"}), icon(dir ? "folder" : "file"),
+      el("span", {class: "nm" + (dir ? " dir" : "")}, row.name, where && where !== "." && el("small", {}, where)));
+  if (dir && !where) b.setAttribute("aria-expanded", !!open);
   b.style.paddingLeft = (.3 + level * 1.1) + "rem";
   line.append(b, el("button", {class:"icon more", title:"More", "aria-label":"More for " + row.name,
     onclick: e => openMenu(e.currentTarget, rowMenu(row))}, icon("more")));
@@ -700,13 +753,33 @@ async function fileOp(url, body){
 }
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
 
-async function newThing(kind){
-  const name = await ask({title: kind === "dir" ? "New folder" : "New file", ok:"Create", input:"",
-    body: "In " + (SELECTED === "." ? "the workspace" : SELECTED)});
-  if (!name) return;
-  const path = SELECTED === "." ? name : SELECTED + "/" + name;
-  OPEN.add(SELECTED);
-  if (await fileOp(kind === "dir" ? "/api/mkdir" : "/api/newfile", {path}) && kind !== "dir") openFile(path);
+// Name it, and search for the folder it should go in.
+function newThing(kind){
+  const d = $("create"), name = $("newName"), find = $("newFind");
+  let into = SELECTED;
+  const say = () => { $("newWhere").textContent = into === "." ? "the workspace" : into; $("newTop").hidden = into === "."; };
+  const list = searcher(find, rows => $("newList").replaceChildren(...(!rows ? [] : rows.length ? rows.slice(0, 50).map(r =>
+    el("button", {type:"button", title:r.path, onclick: () => {
+      into = r.type === "dir" ? r.path : parent(r.path);      // beside a file, inside a folder
+      find.value = ""; list(); say(); name.focus();
+    }}, icon(r.type === "dir" ? "folder" : "file"), el("span", {}, r.name, el("small", {}, parent(r.path) === "." ? "In the workspace" : parent(r.path)))))
+    : [el("p", {}, "No file or folder has that in its name.")])));
+  $("newTitle").textContent = kind === "dir" ? "New folder" : "New file";
+  name.value = find.value = ""; list(); say();
+  find.oninput = list;
+  // Enter in the search box takes the first match rather than creating.
+  find.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("newList").querySelector("button")?.click(); } };
+  $("newTop").onclick = () => { into = "."; say(); };
+  $("newNo").onclick = () => d.close();
+  $("newForm").onsubmit = async e => {
+    e.preventDefault();
+    const n = name.value.trim(); if (!n) { name.focus(); return; }
+    const path = into === "." ? n : into + "/" + n;
+    if (!await fileOp(kind === "dir" ? "/api/mkdir" : "/api/newfile", {path})) return;
+    d.close();
+    if (kind === "dir") reveal(path); else { await reveal(parent(path)); openFile(path); }
+  };
+  d.showModal(); name.focus();
 }
 const under = path => [...FILES.keys()].filter(p => p === path || p.startsWith(path + "/"));
 async function renameRow(row){
@@ -737,7 +810,8 @@ async function uploadFiles(files){
   if (n) toast("Uploaded " + n + (n === 1 ? " file" : " files"));
   refreshTree();
 }
-$("filter").oninput = renderTree;
+const findFiles = searcher($("filter"), rows => { FOUND = rows; renderTree(); });
+$("filter").oninput = findFiles;
 $("treeSync").onclick = () => refreshTree();
 $("upPick").onchange = e => { uploadFiles([...e.target.files]); e.target.value = ""; };
 $("addBtn").onclick = e => openMenu(e.currentTarget, [
