@@ -27,6 +27,7 @@ def load(ws, backups):
     os.environ["QWEN_WORKSPACE"] = str(ws)
     os.environ["QWEN_BACKUP_DIR"] = str(backups)
     os.environ["QWEN_TOKEN"] = "testtoken"
+    os.environ["QWEN_FOLDERS_FILE"] = str(backups.parent / "folders.json")
     spec = importlib.util.spec_from_file_location("srv", ROOT / "server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -444,6 +445,50 @@ def main():
     check("search leaves out node_modules", not any("node_modules" in h for h in hits), hits)
     check("a slash searches the path", [h["path"] for h in m.find_names("er/my")] == ["deep/er/my_calc.txt"])
     m.shutil.rmtree(ws / "node_modules"); m.shutil.rmtree(ws / "deep")
+
+    # ---- a folder added from elsewhere on the computer ------------------------
+    mine = tmp / "elsewhere" / "mine"
+    mine.mkdir(parents=True)
+    (mine / "a.py").write_text("needle = 1\n")
+    (ws / "sneaky").symlink_to(mine)
+    def refused(fn, *a):
+        try:
+            fn(*a)
+        except ValueError:
+            return True
+        return False
+    check("a link nobody added is still refused", refused(m.safe_path, "sneaky/a.py"))
+    (ws / "sneaky").unlink()
+    check("the home folder itself can't be added", refused(m.op_add_folder, str(pathlib.Path.home())))
+    check("nor the whole disk", refused(m.op_add_folder, "/"))
+    name = m.op_add_folder(str(mine))
+    check("an added folder is readable", "needle" in m.tool_read_file(name + "/a.py"))
+    check("grep and glob look inside it", "mine/a.py:1:" in m.tool_grep("needle")
+          and "mine/a.py" in m.tool_glob("**/*.py"))
+    check("search by name looks inside it", any(h["path"] == "mine/a.py" for h in m.find_names("a.py")))
+    m.tool_edit_file(name + "/a.py", "needle = 1", "needle = 2")
+    check("an edit changes the real file", (mine / "a.py").read_text() == "needle = 2\n")
+    check("its backup stays out of the folder", [f.name for f in mine.iterdir()] == ["a.py"],
+          list(mine.iterdir()))
+    _c.post("/api/undo", json={"path": "mine/a.py"}, headers=_h)
+    check("and undo works on it", (mine / "a.py").read_text() == "needle = 1\n")
+    for why, out in (("delete", m.tool_delete_path(name, True)), ("move", m.tool_move(name, "b")),
+                     ("duplicate", m.tool_copy_path(name))):
+        check(f"the model can't {why} the added folder itself", "refused" in out and mine.is_dir(), out)
+    m.load_added()
+    check("it is remembered after a restart", m.ADDED == {"mine": mine.resolve()}, m.ADDED)
+    m.op_remove_folder(name)
+    check("removing it leaves the real folder alone",
+          not (ws / "mine").exists() and (mine / "a.py").exists())
+    check("and closes the way in", refused(m.safe_path, str(mine / "a.py")))
+
+    # searching the disk
+    m._disk["at"] = _t.time()
+    m._disk["rows"] = [("file", "/home/me/robot.txt"), ("dir", "/srv/old/robots"), ("dir", "/home/me/robot")]
+    check("disk search puts the exact folder first",
+          [r["path"] for r in m.find_on_disk("Robot")][0] == "/home/me/robot")
+    check("a typed path is completed", [r["path"] for r in m.find_on_disk(str(mine.parent) + "/mi")] == [str(mine)])
+    m._disk.update(at=0, rows=[])
 
     # ---- a slow turn keeps the connection awake --------------------------
     import asyncio as _aio

@@ -139,11 +139,179 @@ print(f"Undo backups: {BACKUP_ROOT}")
 
 app = FastAPI()
 
+# ------------------------------------------------------------------ added folders
+# A person can add a folder from elsewhere on this machine. It appears in the
+# workspace as a link, so every tool and shell command works on it as usual.
+# The link alone grants nothing: safe_path follows only links listed in this
+# file, which only the page's Add button writes.
+FOLDERS_FILE = os.environ.get("QWEN_FOLDERS_FILE",
+    os.path.expanduser("~/.config/qwen-coder-folders.json"))
+ON_POD = bool(os.environ.get("RUNPOD_POD_ID"))
+ADDED = {}              # name in the workspace -> real folder
+
+
+def _folders_file() -> dict:
+    try:
+        with open(FOLDERS_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_added():
+    ADDED.clear()
+    for name, target in (_folders_file().get(str(WORKSPACE)) or {}).items():
+        link, target = WORKSPACE / name, pathlib.Path(target)
+        if link.is_symlink() and target.is_dir() and link.resolve() == target:
+            ADDED[name] = target
+
+
+def save_added():
+    d = _folders_file()
+    d[str(WORKSPACE)] = {n: str(t) for n, t in ADDED.items()}
+    os.makedirs(os.path.dirname(FOLDERS_FILE) or ".", exist_ok=True)
+    with open(FOLDERS_FILE, "w") as f:
+        json.dump(d, f, indent=1)
+
+
+def not_added(p: pathlib.Path):
+    """Moving or deleting an added folder would do it to the real one."""
+    if p in ADDED.values():
+        raise ValueError("that folder was added from elsewhere on this computer. "
+                         "The person can take it off the list from its menu in Files")
+
+
+def op_add_folder(path: str) -> str:
+    """Returns the name it got in the workspace."""
+    target = pathlib.Path(path).expanduser()
+    if not target.is_absolute() or not target.is_dir():
+        raise ValueError(f"there is no folder at {path}")
+    target = target.resolve()
+    home = pathlib.Path.home()
+    if target == home or target in home.parents:
+        raise ValueError("that is too much to add at once. Pick a folder inside it")
+    if target == WORKSPACE or WORKSPACE in target.parents:
+        raise ValueError("that folder is already in the workspace")
+    for name, t in ADDED.items():
+        if t == target:
+            return name
+    name, n = target.name, 1
+    while (WORKSPACE / name).exists() or (WORKSPACE / name).is_symlink():
+        n += 1
+        name = f"{target.name} {n}"
+    (WORKSPACE / name).symlink_to(target)
+    ADDED[name] = target
+    save_added()
+    # If the workspace is itself a repo, keep the link out of its commits.
+    exclude = WORKSPACE / ".git" / "info" / "exclude"
+    if exclude.parent.is_dir():
+        with open(exclude, "a") as f:
+            f.write(f"\n/{name}\n")
+    return name
+
+
+def op_remove_folder(name: str) -> str:
+    """Take an added folder off the list. The folder itself is not touched."""
+    if name not in ADDED:
+        raise ValueError(f"{name} is not an added folder")
+    link = WORKSPACE / name
+    if link.is_symlink():
+        link.unlink()
+    del ADDED[name]
+    save_added()
+    return f"removed {name} from the list. The folder itself is unchanged"
+
+
+load_added()
+
+# Searching the computer. Names only, for the person choosing a folder: the
+# model has no tool for it. The system's own folders are left out, as are
+# hidden ones, but typing a path that starts with / or ~ reaches anything.
+NOT_SEARCHED = {"/proc", "/sys", "/dev", "/run", "/tmp", "/boot", "/snap", "/usr",
+                "/lib", "/lib64", "/bin", "/sbin", "/lost+found", "/var/lib", "/var/cache"}
+REMOTE_FS = {"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "autofs"}
+DISK_KEEP = 300         # seconds a listing is reused
+DISK_MAX = 600_000      # names held at most
+_disk = {"at": 0.0, "rows": []}
+_disk_lock = threading.Lock()
+
+
+def _remote_mounts():
+    """Network drives: walking one can take hours, or hang."""
+    try:
+        with open("/proc/mounts") as f:
+            rows = [line.split() for line in f]
+        return {r[1].replace("\\040", " ") for r in rows if r[2] in REMOTE_FS}
+    except (OSError, IndexError):
+        return set()
+
+
+def disk_names(top="/"):
+    """[(kind, path)] for everything worth searching, nearest first, starting
+    with the home folder. Kept for a few minutes."""
+    from collections import deque
+    with _disk_lock:
+        if _disk["rows"] and time.time() - _disk["at"] < DISK_KEEP:
+            return _disk["rows"]
+        skip = NOT_SEARCHED | _remote_mounts()
+        home = str(pathlib.Path.home())
+        rows, seen, todo = [], set(), deque([home, top])
+        while todo and len(rows) < DISK_MAX:
+            at = todo.popleft()
+            if at in seen:
+                continue
+            seen.add(at)
+            try:
+                with os.scandir(at) as it:
+                    for e in it:
+                        if e.name.startswith(".") or e.path in skip or e.path == home:
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            if e.name not in SKIP_DIRS:
+                                rows.append(("dir", e.path))
+                                todo.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            rows.append(("file", e.path))
+            except OSError:
+                continue
+        _disk.update(at=time.time(), rows=rows)
+        return rows
+
+
+def find_on_disk(q: str, limit: int = 100):
+    q = q.strip()
+    if q.startswith(("/", "~")):            # a path: complete it
+        typed = os.path.expanduser(q)
+        at, part = os.path.split(typed)
+        found = []
+        try:
+            with os.scandir(at or "/") as it:
+                found = [("dir" if e.is_dir() else "file", e.path) for e in it
+                         if e.name.lower().startswith(part.lower())]
+        except OSError:
+            pass
+        found.sort(key=lambda r: (r[0] != "dir", r[1].lower()))
+        if not part and os.path.isdir(typed):
+            found.insert(0, ("dir", typed.rstrip("/") or "/"))
+    else:
+        low = q.lower()
+        if not low:
+            return []
+        found = [r for r in disk_names() if low in r[1][r[1].rfind("/") + 1:].lower()]
+        def rank(r):
+            n = r[1][r[1].rfind("/") + 1:].lower()
+            return (n != low, r[0] != "dir", not n.startswith(low), r[1].count("/"), r[1].lower())
+        found.sort(key=rank)
+    return [{"name": os.path.basename(path) or path, "path": path, "type": kind}
+            for kind, path in found[:limit]]
+
+
 # ------------------------------------------------------------------ helpers
 def safe_path(rel: str) -> pathlib.Path:
     """Resolve rel inside WORKSPACE; refuse to escape it."""
     p = (WORKSPACE / rel).resolve()
-    if p != WORKSPACE and WORKSPACE not in p.parents:
+    if not any(p == top or top in p.parents for top in (WORKSPACE, *ADDED.values())):
         raise ValueError(f"path escapes workspace: {rel}")
     return p
 
@@ -192,16 +360,29 @@ def looks_binary(p: pathlib.Path) -> bool:
 
 def walk_files(root: pathlib.Path):
     """Every file under root, skipping noisy directories."""
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+    for dirpath, dirnames, filenames in walk_tree(root):
         for name in filenames:
             yield pathlib.Path(dirpath) / name
 
+def walk_tree(root: pathlib.Path):
+    """os.walk without the noise, and into added folders, which are links
+    that os.walk lists but does not enter."""
+    tops = [root] + ([root / n for n in ADDED] if root == WORKSPACE else [])
+    for top in tops:
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            yield dirpath, dirnames, filenames
+
 def rel(p: pathlib.Path) -> str:
-    try:
-        return str(p.relative_to(WORKSPACE))
-    except ValueError:
-        return str(p)
+    """The path as the workspace shows it. Never absolute for a file inside an
+    added folder: backups are stored under this path."""
+    for top, name in [(WORKSPACE, "")] + sorted(
+            ((t, n) for n, t in ADDED.items()), key=lambda x: -len(str(x[0]))):
+        try:
+            return str(pathlib.Path(name) / p.relative_to(top))
+        except ValueError:
+            continue
+    return str(p)
 
 def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
     """Copy p into the undo stack before it is changed. Returns a note."""
@@ -840,6 +1021,7 @@ def tool_delete_path(path: str, recursive: bool = False) -> str:
         p = safe_path(path)
         if p == WORKSPACE:
             raise ValueError("the workspace itself cannot be deleted")
+        not_added(p)
         if not p.exists():
             raise ValueError(f"no such file or folder: {path}")
         if p.is_dir() and not recursive and any(p.iterdir()):
@@ -1199,7 +1381,7 @@ def config_get(request: Request):
     return {"model": current_model(), "workspace": str(WORKSPACE),
             "backend": current_backend(), "max_steps": MAX_STEPS,
             "thinking": THINKING_DEFAULT, "port": PORT,
-            "ctx_chars": CTX_CHARS}
+            "ctx_chars": CTX_CHARS, "on_pod": ON_POD}
 
 
 def _as_bool(v) -> bool:
@@ -1262,6 +1444,7 @@ async def config_post(request: Request):
         BACKUP_ROOT = backup_root_for(WORKSPACE)
         BACKUP_DIR = BACKUP_ROOT / "undo"
         REDO_DIR = BACKUP_ROOT / "redo"
+        load_added()
     return {"status": "ok", "message": "Settings saved"}
 
 
@@ -1369,9 +1552,14 @@ def tree_rows(path=".", depth=3, _level=0):
                "path": rel_path,
                "type": "dir" if is_dir else "file",
                "size": size}
+        linked = entry.is_symlink()
+        if path in (".", "") and entry.name in ADDED:
+            row["added"] = str(ADDED[entry.name])
+            linked = False
+        # Other links wait to be opened: one can lead back to its own parent.
         # .git and node_modules hold thousands of files nobody is looking
         # for. They are listed, and the page fetches their insides on demand.
-        if is_dir and _level + 1 < depth and entry.name not in SKIP_DIRS:
+        if is_dir and _level + 1 < depth and not linked and entry.name not in SKIP_DIRS:
             try:
                 row["children"] = tree_rows(rel_path, depth, _level + 1)
             except (OSError, ValueError):   # unreadable, or links outside
@@ -1389,8 +1577,7 @@ def find_names(q: str, limit: int = 200):
     hits = []
     if not q:
         return hits
-    for dirpath, dirnames, filenames in os.walk(WORKSPACE):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+    for dirpath, dirnames, filenames in walk_tree(WORKSPACE):
         at = pathlib.Path(dirpath)
         for names, kind in ((dirnames, "dir"), (filenames, "file")):
             for name in names:
@@ -1429,6 +1616,7 @@ def op_rename(path: str, to: str) -> str:
     dst = safe_path(to)          # raises if `to` escapes the workspace
     if src == WORKSPACE or dst == WORKSPACE:
         raise ValueError("that is the workspace itself")
+    not_added(src)
     if not src.exists():
         raise ValueError(f"no such file or folder: {path}")
     if dst.exists():
@@ -1446,6 +1634,7 @@ def op_duplicate(path: str) -> str:
         raise ValueError(f"no such file or folder: {path}")
     if src == WORKSPACE:
         raise ValueError("that is the workspace itself")
+    not_added(src)
     stem, suffix = src.stem, src.suffix
     n = 1
     while True:
@@ -1466,6 +1655,7 @@ def op_delete(path: str) -> str:
     p = safe_path(path)
     if p == WORKSPACE:
         raise ValueError("the workspace itself cannot be deleted")
+    not_added(p)
     if not p.exists():
         raise ValueError(f"no such file or folder: {path}")
     if p.is_file():
@@ -1504,6 +1694,29 @@ def tree2(request: Request, path: str = ".", depth: int = 3):
 def api_find(request: Request, q: str = ""):
     check_auth(request)
     return {"rows": find_names(q)}
+
+
+@app.get("/api/computer")
+def api_computer(request: Request, q: str = ""):
+    """Search this machine for a folder to add."""
+    check_auth(request)
+    return {"rows": find_on_disk(q)}
+
+
+@app.post("/api/folders/add")
+async def api_add_folder(request: Request):
+    check_auth(request)
+    path = str((await request.json()).get("path") or "")
+    try:
+        return {"ok": True, "name": op_add_folder(path)}
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/folders/remove")
+async def api_remove_folder(request: Request):
+    check_auth(request)
+    return _op_endpoint(op_remove_folder, str((await request.json()).get("name") or ""))
 
 
 def _op_endpoint(fn, *args):
@@ -1571,11 +1784,30 @@ async def api_upload(request: Request, path: str = ".", name: str = ""):
         raise HTTPException(400, str(e))
 
 
+def _zip_response(folder: pathlib.Path):
+    import tempfile, zipfile
+    from starlette.background import BackgroundTask
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+            for f in walk_files(folder):
+                if f.is_file() and not f.is_symlink():
+                    z.write(f, pathlib.Path(folder.name) / f.relative_to(folder))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return FileResponse(tmp, filename=folder.name + ".zip",
+                        background=BackgroundTask(os.unlink, tmp))
+
+
 @app.get("/api/download")
 def api_download(request: Request, path: str):
     check_auth(request)
     try:
         p = safe_path(path)
+        if p.is_dir():
+            return _zip_response(p)
         if not p.is_file():
             raise HTTPException(404, f"no such file: {path}")
         return FileResponse(p, filename=p.name)
@@ -1957,6 +2189,11 @@ async def chat(request: Request):
                 break
             except Exception:
                 pass
+
+    if ADDED:
+        sysprompt += ("\n\nFolders the person added from their computer, by their name in the "
+                      "workspace: " + ", ".join(sorted(ADDED)) + ". These are their real "
+                      "files, not copies.")
 
     def gen():
         READ_THIS_TURN.clear()

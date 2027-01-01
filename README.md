@@ -45,6 +45,12 @@ slips:
   is running; the model still remembers what it had done.
 - **Files** searches every file and folder in the workspace by name. New file
   and New folder have the same search, to choose where it goes.
+- **Add a folder from this computer** (under + in Files) searches the disk of
+  the machine the server runs on and adds a folder in place: the model then
+  works on the real files. The folder shows up in the workspace as a link, and
+  "Remove from this page" takes only the link away. On a pod, which can't see
+  your computer, the same menu uploads a copy instead, and any folder can be
+  downloaded as a zip.
 - **Editor** opens several files in tabs and saves with Ctrl+S. If a file
   changed on disk since you opened it, it asks before replacing it.
 - **Changes** shows everything that differs from the last commit.
@@ -74,6 +80,7 @@ Unmount with ./unmount-camper.sh
 - QWEN_PORT       default 8000
 - QWEN_MAX_STEPS  tool calls per turn, default 40
 - QWEN_CTX_CHARS  history size before trimming, default 120000
+- QWEN_FOLDERS_FILE the list of added folders, default ~/.config/qwen-coder-folders.json
 - QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
 
 ## Tests

@@ -249,3 +249,45 @@ test('a new folder can be put anywhere by searching', async ({ page }) => {
   await expect(page.locator('#tree .row.cur .open')).toHaveAttribute('title', 'src/util');
   expect(fs.statSync(path.join(WS, 'src/util')).isDirectory()).toBe(true);
 });
+
+test('a folder on the computer can be found, used and taken off again', async ({ page }) => {
+  const real = path.join(process.env.QC_TEST_DIR, 'home/Projects/robot arm');
+  await page.click('#addBtn'); await page.click('#menu >> text=Add a folder from this computer');
+  await expect(page.locator('#addYes')).toBeDisabled();
+  await page.fill('#addFind', 'servo');                 // finding a file adds its folder
+  await page.locator('#addList button', { hasText: 'servo.cpp' }).first().click();
+  await expect(page.locator('#addPick')).toHaveText(real);
+  await page.click('#addYes');
+  await expect(page.locator('#tree .row.cur')).toContainText('robot arm');
+  await file(page, 'servo.cpp').click();
+  await expect(page.locator('.monaco-editor .view-lines')).toContainText('angle');
+  await page.keyboard.press('Control+Home'); await page.keyboard.type('// real');
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => fs.readFileSync(path.join(real, 'servo.cpp'), 'utf8')).toBe('// realint angle = 90;\n');
+  await page.click('[aria-label="More for robot arm"]'); await page.click('#menu >> text=Remove from this page');
+  await expect(file(page, 'robot arm')).toHaveCount(0);
+  expect(fs.existsSync(path.join(real, 'servo.cpp'))).toBe(true);
+});
+
+test('on a pod, a folder is uploaded and can be downloaded again', async ({ page }) => {
+  await page.route('**/api/config', async r => r.fulfill({ json: { ...(await (await r.fetch()).json()), on_pod: true } }));
+  await page.reload();
+  const src = path.join(process.env.QC_TEST_DIR, 'send/game');
+  fs.mkdirSync(path.join(src, 'lib'), { recursive: true }); fs.mkdirSync(path.join(src, 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'main.py'), 'go = 1\n'); fs.writeFileSync(path.join(src, 'lib/x.py'), 'x = 1\n');
+  fs.writeFileSync(path.join(src, 'node_modules/big.js'), 'no');
+  await expect(async () => {
+    await page.keyboard.press('Escape'); await page.click('#addBtn');
+    await expect(page.locator('#menu')).toContainText('Upload a folder', { timeout: 500 });
+  }).toPass();
+  await page.setInputFiles('#dirPick', src);
+  await expect(page.locator('#askBody')).toContainText('2 files');
+  await page.click('#askYes');
+  await expect(page.locator('#toast')).toHaveText('Uploaded game');
+  expect(read('game/lib/x.py')).toBe('x = 1\n');
+  expect(fs.existsSync(path.join(WS, 'game/node_modules'))).toBe(false);
+  await page.click('[aria-label="More for game"]');
+  const down = page.waitForEvent('download');
+  await page.click('#menu >> text=Download as a zip');
+  expect((await down).suggestedFilename()).toBe('game.zip');
+});

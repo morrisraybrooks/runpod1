@@ -12,6 +12,9 @@ if (!process.env.QC_TEST_DIR) {
   const dir = process.env.QC_TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'qc-page-'));
   const repo = path.join(dir, 'ws');
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  const mine = path.join(dir, 'home/Projects/robot arm');
+  fs.mkdirSync(mine, { recursive: true });
+  fs.writeFileSync(path.join(mine, 'servo.cpp'), 'int angle = 90;\n');
   fs.writeFileSync(path.join(repo, 'calc.py'), 'def add(a, b):\n    return a + b\n');
   fs.writeFileSync(path.join(repo, 'src/main.cpp'), '#include <iostream>\r\n\r\nint main() {\r\n    std::cout << "hi";\r\n}\r\n');
   fs.writeFileSync(path.join(repo, '.gitignore'), '__pycache__/\n');
@@ -35,6 +38,7 @@ module.exports = {
     { command: `"${py}" server.py`, url: 'http://127.0.0.1:8090/',
       env: { ...process.env, QWEN_PORT: '8090', QWEN_TOKEN: 'testtoken', QWEN_WORKSPACE: path.join(dir, 'ws'),
              QWEN_BASE_URL: 'http://127.0.0.1:8091/v1', QWEN_BACKEND_FILE: path.join(dir, 'backend'),
-             QWEN_BACKUP_DIR: path.join(dir, 'backups') } },
+             QWEN_BACKUP_DIR: path.join(dir, 'backups'), QWEN_FOLDERS_FILE: path.join(dir, 'folders.json'),
+             HOME: path.join(dir, 'home'), RUNPOD_POD_ID: '' } },
   ],
 };

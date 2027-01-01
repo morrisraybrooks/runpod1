@@ -232,10 +232,12 @@
   dialog label { display:block; margin:1rem 0 .3rem; font-weight:600; }
   dialog .hint { margin:.3rem 0 0; font-size:.9rem; }
   #newAt { margin:0 0 .4rem; } #newAt strong { color:var(--text); } #newTop { color:var(--accent); }
-  #newList { max-height:15rem; overflow:auto; margin-top:.4rem; }
-  #newList button { display:flex; width:100%; justify-content:flex-start; text-align:left; }
-  #newList small { display:block; color:var(--muted); line-height:1.2; } #newList svg { color:var(--muted); }
-  #newList p { margin:.6rem 0; }
+  #newList,#addList { max-height:15rem; overflow:auto; margin-top:.4rem; }
+  #newList button,#addList button { display:flex; width:100%; justify-content:flex-start; text-align:left; }
+  #newList small,#addList small { display:block; color:var(--muted); line-height:1.2; } #newList svg,#addList svg { color:var(--muted); }
+  #newList p,#addList p { margin:.6rem 0; }
+  #addList small { overflow-wrap:anywhere; white-space:normal; } #addList .cur { background:var(--raise); box-shadow:inset 3px 0 0 var(--accent); }
+  #addWarn { margin:1rem 0 0; color:var(--text); } #addErr { color:var(--bad); margin:.6rem 0 0; } #addWait { margin:.5rem 0 0; }
   #setMsg { min-height:1.5em; margin:1rem 0 0; color:var(--text); }
   #login { position:fixed; inset:0; z-index:90; background:var(--bg); display:flex; align-items:center;
     justify-content:center; padding:1rem; }
@@ -313,6 +315,7 @@
       <button class="icon" id="addBtn" title="New file, folder or upload" aria-label="New file, folder or upload"><svg class="i"><use href="#i-plus"/></svg></button>
       <button class="icon" id="treeSync" title="Reload the list" aria-label="Reload the file list"><svg class="i"><use href="#i-sync"/></svg></button>
       <input type="file" id="upPick" multiple hidden>
+      <input type="file" id="dirPick" webkitdirectory hidden>
     </div>
     <div id="crumbs" hidden></div>
     <div id="filterWrap"><input class="field" id="filter" type="search" placeholder="Search files and folders" aria-label="Search files and folders by name"></div>
@@ -389,6 +392,18 @@
   <input class="field" id="newFind" type="search" autocomplete="off" spellcheck="false" placeholder="Search files and folders">
   <div id="newList"></div>
   <div class="btns"><button type="button" class="edge" id="newNo">Cancel</button><button class="main">Create</button></div>
+</form></dialog>
+
+<dialog id="addDlg" aria-labelledby="addTitle"><form id="addForm">
+  <h2 id="addTitle">Add a folder from this computer</h2>
+  <label for="addFind">Search files and folders</label>
+  <input class="field" id="addFind" type="search" autocomplete="off" spellcheck="false" placeholder="A name, or a path like ~/Documents/">
+  <p class="hint">Pick a file to add the folder it is in.</p>
+  <p id="addWait" role="status" hidden>Searching…</p>
+  <div id="addList"></div>
+  <p id="addWarn" hidden>Add <strong id="addPick"></strong>? The model will be able to read, change and run everything in it.</p>
+  <p id="addErr" role="alert"></p>
+  <div class="btns"><button type="button" class="edge" id="addNo">Cancel</button><button class="main" id="addYes">Add folder</button></div>
 </form></dialog>
 
 <dialog id="settings" aria-labelledby="setTitle"><form id="setForm">
@@ -671,14 +686,14 @@ function renderTree(){
 
 // ---- search: the whole workspace, files and folders, by name
 let FOUND = null;                // search results, or null when not searching
-function searcher(input, show){  // asks the server once typing pauses
+function searcher(input, show, url = "/api/find?q="){  // asks the server once typing pauses
   let wait, n = 0;
   return () => {
     clearTimeout(wait);
     const q = input.value.trim(), mine = ++n;
     if (!q) { show(null); return; }
     wait = setTimeout(async () => {
-      try { const rows = (await getJSON("/api/find?q=" + encodeURIComponent(q))).rows; if (mine === n) show(rows); }
+      try { const rows = (await getJSON(url + encodeURIComponent(q))).rows; if (mine === n) show(rows); }
       catch (e) { oops(e); }
     }, 150);
   };
@@ -724,7 +739,7 @@ function addRow(row, level, open, where){
     renderTree();
     [...document.querySelectorAll("#tree .open")].find(x => x.title === row.path)?.focus();
   }}, where ? null : dir ? icon("right", "tw" + (open ? " on" : "")) : el("span", {class:"tw"}), icon(dir ? "folder" : "file"),
-      el("span", {class: "nm" + (dir ? " dir" : "")}, row.name, where && where !== "." && el("small", {}, where)));
+      el("span", {class: "nm" + (dir ? " dir" : "")}, row.name, where && where !== "." ? el("small", {}, where) : row.added && el("small", {}, row.added)));
   if (dir && !where) b.setAttribute("aria-expanded", !!open);
   b.style.paddingLeft = (.3 + level * 1.1) + "rem";
   line.append(b, el("button", {class:"icon more", title:"More", "aria-label":"More for " + row.name,
@@ -734,13 +749,19 @@ function addRow(row, level, open, where){
 
 function rowMenu(row){
   const dir = row.type === "dir";
+  if (row.added) return [
+    {label:"New file here", icon:"file", run: () => { SELECTED = row.path; newThing("file"); }},
+    {label:"New folder here", icon:"folder", run: () => { SELECTED = row.path; newThing("dir"); }},
+    {label:"Show only this folder", icon:"right", run: () => refreshTree(row.path)},
+    {label:"Remove from this page", hint:"The folder stays on your computer.", icon:"x", run: () => removeFolder(row)},
+  ];
   return [
     dir && {label:"New file here", icon:"file", run: () => { SELECTED = row.path; newThing("file"); }},
     dir && {label:"New folder here", icon:"folder", run: () => { SELECTED = row.path; newThing("dir"); }},
     dir && {label:"Show only this folder", icon:"right", run: () => refreshTree(row.path)},
     {label:"Rename or move", icon:"pen", run: () => renameRow(row)},
     {label:"Duplicate", icon:"plus", run: () => fileOp("/api/duplicate", {path:row.path})},
-    !dir && {label:"Download", icon:"down", run: () => downloadRow(row)},
+    {label: dir ? "Download as a zip" : "Download", icon:"down", run: () => downloadRow(row)},
     {label:"Delete", icon:"x", red:true, run: () => deleteRow(row)},
   ].filter(Boolean);
 }
@@ -797,7 +818,7 @@ async function deleteRow(row){
 }
 async function downloadRow(row){
   try {        // the token lives in a header, so fetch it and hand over a blob
-    const a = el("a", {href: URL.createObjectURL(await (await api("/api/download?path=" + encodeURIComponent(row.path))).blob()), download: row.name});
+    const a = el("a", {href: URL.createObjectURL(await (await api("/api/download?path=" + encodeURIComponent(row.path))).blob()), download: row.type === "dir" ? row.name + ".zip" : row.name});
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (e) { oops(e); }
 }
@@ -810,6 +831,66 @@ async function uploadFiles(files){
   if (n) toast("Uploaded " + n + (n === 1 ? " file" : " files"));
   refreshTree();
 }
+// ---- a folder from the person's own computer
+// When the server runs on that computer it can search the disk, and the
+// folder is used where it is. A pod can't see it, so there the browser's own
+// folder picker is used and a copy is sent.
+let ON_POD = location.hostname.endsWith(".runpod.net");
+async function removeFolder(row){
+  if (under(row.path).some(p => dirty(FILES.get(p)))) { toast("Save your edits in " + row.name + " first."); return; }
+  if (await fileOp("/api/folders/remove", {name:row.path})) { under(row.path).forEach(dropTab); if (SELECTED.startsWith(row.path)) SELECTED = "."; }
+}
+function addFolder(){
+  const d = $("addDlg"), find = $("addFind"), list = $("addList");
+  let pick = null;
+  const choose = path => {
+    pick = path; $("addYes").disabled = !path; $("addWarn").hidden = !path; $("addPick").textContent = path || "";
+  };
+  const search = searcher(find, rows => {
+    $("addWait").hidden = true;
+    list.replaceChildren(...(!rows ? [] : rows.length ? rows.map(r => el("button", {type:"button", title:r.path, onclick: e => {
+      for (const b of list.children) b.classList.remove("cur");
+      e.currentTarget.classList.add("cur");
+      choose(r.type === "dir" ? r.path : parent(r.path) || "/");
+    }}, icon(r.type === "dir" ? "folder" : "file"), el("span", {}, r.name, el("small", {}, r.path))))
+      : [el("p", {}, "Nothing on this computer has that in its name.")]));
+  }, "/api/computer?q=");
+  find.value = ""; list.replaceChildren(); choose(null); $("addErr").textContent = ""; $("addWait").hidden = true;
+  find.oninput = () => { choose(null); $("addWait").hidden = !find.value.trim(); search(); };
+  find.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); list.querySelector("button")?.click(); } };
+  $("addNo").onclick = () => d.close();
+  $("addForm").onsubmit = async e => {
+    e.preventDefault(); if (!pick) return;
+    try {
+      const {name} = await getJSON("/api/folders/add", {json:{path:pick}});
+      d.close(); toast("Added " + name); reveal(name); countChanges();
+    } catch (err) { $("addErr").textContent = err.message; }
+  };
+  d.showModal(); find.focus();
+  api("/api/computer?q=" + encodeURIComponent("warm up")).catch(() => {});   // read the disk while they type
+}
+const SKIP = /(^|\/)(\.git|node_modules|__pycache__|\.venv|venv|dist|build|\.mypy_cache|\.pytest_cache)\//;
+async function sendFolder(files){
+  const keep = files.filter(f => !SKIP.test(f.webkitRelativePath)), mb = keep.reduce((t, f) => t + f.size, 0) / 1e6;
+  if (!keep.length) { toast("There is nothing to upload in that folder."); return; }
+  const name = keep[0].webkitRelativePath.split("/")[0];
+  if (!await ask({title:"Upload " + name + "?", ok:"Upload", body:keep.length + (keep.length === 1 ? " file, " : " files, ") + (mb < 1 ? "under 1" : Math.round(mb)) +
+      " MB. This is a copy: changes made here don't reach your computer until you download the folder or push it to GitHub." +
+      (ENTRIES.some(r => r.name === name) ? "\nFiles with the same names in " + name + " here will be replaced." : "")})) return;
+  let done = 0, bad = null; const todo = keep.slice();
+  const worker = async () => {
+    for (let f; !bad && (f = todo.shift());) {
+      try { await api("/api/upload?path=" + encodeURIComponent(parent(f.webkitRelativePath)) + "&name=" + encodeURIComponent(f.name), {method:"POST", body:f}); }
+      catch (e) { bad = e; return; }
+      if (++done % 10 === 0) toast("Uploading " + name + ": " + done + " of " + keep.length);
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(worker));
+  await reveal(name); countChanges();
+  toast(bad ? "Upload stopped after " + done + " of " + keep.length + " files. " + bad.message : "Uploaded " + name);
+}
+$("dirPick").onchange = e => { sendFolder([...e.target.files]); e.target.value = ""; };
+
 const findFiles = searcher($("filter"), rows => { FOUND = rows; renderTree(); });
 $("filter").oninput = findFiles;
 $("treeSync").onclick = () => refreshTree();
@@ -817,6 +898,8 @@ $("upPick").onchange = e => { uploadFiles([...e.target.files]); e.target.value =
 $("addBtn").onclick = e => openMenu(e.currentTarget, [
   {label:"New file", icon:"file", run: () => newThing("file")},
   {label:"New folder", icon:"folder", run: () => newThing("dir")},
+  ON_POD ? {label:"Upload a folder", hint:"Copies it from your computer to this pod.", icon:"up", run: () => $("dirPick").click()}
+         : {label:"Add a folder from this computer", hint:"Search for it, and work on the real files.", icon:"find", run: addFolder},
   {label:"Upload files", icon:"up", run: () => $("upPick").click()},
 ]);
 
@@ -1489,7 +1572,10 @@ async function init(){
   if (old) { chatId = id; messages = old.messages; }
   renderAll();
   setInterval(() => { if (!document.hidden && !turn) checkModel(); }, 20000);
-  try { $("thinkBtn").setAttribute("aria-pressed", !!(await getJSON("/api/config")).thinking); } catch (e) {}
+  try {
+    const c = await getJSON("/api/config");
+    $("thinkBtn").setAttribute("aria-pressed", !!c.thinking); ON_POD ||= c.on_pod;
+  } catch (e) {}
   $("input").focus();
 }
 setSize(SIZE); drawNav();
