@@ -45,6 +45,8 @@
   #top { display:flex; align-items:center; gap:.5rem; padding:.4rem .8rem;
     background:var(--panel); border-bottom:1px solid var(--line); flex:none; }
   #brand { font-weight:700; font-size:1.1rem; white-space:nowrap; }
+  #where { font-size:.85rem; white-space:nowrap; padding:.15rem .55rem; border:1px solid var(--line); border-radius:1rem; color:var(--muted); }
+  #where.pod { color:var(--accent); border-color:var(--accent); }
   #model { min-width:0; color:var(--muted); font-size:.9rem; max-width:22rem; }
   #model span:last-child { overflow:hidden; text-overflow:ellipsis; }
   #dot { width:.7rem; height:.7rem; border-radius:50%; flex:none; background:#697586; }
@@ -76,6 +78,10 @@
   /* ---- files */
   #crumbs { padding:.5rem .9rem 0; color:var(--muted); font-size:.9rem; overflow-wrap:anywhere; }
   #crumbs button { min-height:0; padding:.1rem .3rem; color:var(--accent); border-radius:.3rem; }
+  #podNote { margin:0; padding:0 .9rem .6rem; color:var(--muted); font-size:.85rem; }
+  #sending { padding:.1rem .9rem .7rem; font-size:.9rem; } #sending[hidden] { display:none; }
+  #sending div { display:flex; align-items:center; justify-content:space-between; gap:.6rem; }
+  #sendBar { width:100%; height:.4rem; margin-top:.4rem; accent-color:var(--accent); }
   #filterWrap { padding:.6rem .7rem; }
   .field { width:100%; min-height:44px; padding:.4rem .75rem; border-radius:.55rem;
     border:1px solid #5d6a7a; background:var(--bg); }
@@ -297,7 +303,7 @@
 </div>
 
 <header id="top">
-  <span id="brand">Qwen Coder</span>
+  <span id="brand">Qwen Coder</span><span id="where" hidden></span>
   <button id="model" title="Model status. Opens Settings."><span id="dot"></span><span id="modelName">Checking the model…</span></button>
   <span class="sp"></span>
   <nav id="nav" aria-label="Panels">
@@ -320,6 +326,8 @@
     </div>
     <div id="crumbs" hidden></div>
     <div id="filterWrap"><input class="field" id="filter" type="search" placeholder="Search files and folders" aria-label="Search files and folders by name"></div>
+    <p id="podNote" hidden>These files are on the pod, not on your computer. They are lost when the pod is destroyed.</p>
+    <div id="sending" role="status" hidden><div><span id="sendText"></span><button class="edge" id="sendStop">Stop</button></div><progress id="sendBar" max="1" value="0"></progress></div>
     <div id="tree"></div>
   </section>
   <div class="gutter" id="gutFiles" role="separator" aria-orientation="vertical" aria-label="Resize the file list" tabindex="0"></div>
@@ -823,14 +831,62 @@ async function downloadRow(row){
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (e) { oops(e); }
 }
-async function uploadFiles(files){
-  let n = 0;
-  for (const f of files) {
-    try { await api("/api/upload?path=" + encodeURIComponent(SELECTED) + "&name=" + encodeURIComponent(f.name), {method:"POST", body:f}); n++; }
-    catch (e) { oops(e); break; }
+const plural = (n, what) => n.toLocaleString() + " " + what + (n === 1 ? "" : "s");
+
+// Files travel in packs, because a request each made big folders crawl.
+const PACK_FILES = 300, PACK_BYTES = 8e6;
+let sending = null;              // {stop} while an upload runs
+function packs(list){            // list: [path, File]
+  const out = []; let cur = [], size = 0;
+  for (const one of list) {
+    if (cur.length && (cur.length >= PACK_FILES || size + one[1].size > PACK_BYTES)) { out.push(cur); cur = []; size = 0; }
+    cur.push(one); size += one[1].size;
   }
-  if (n) toast("Uploaded " + n + (n === 1 ? " file" : " files"));
-  refreshTree();
+  if (cur.length) out.push(cur);
+  return out;
+}
+function packBody(pack){
+  const text = new TextEncoder();
+  return new Blob(pack.flatMap(([path, f]) => {
+    const head = text.encode(JSON.stringify({path, size:f.size})), len = new DataView(new ArrayBuffer(4));
+    len.setUint32(0, head.length);
+    return [len.buffer, head, f];
+  }));
+}
+async function sendAll(list, into, name){
+  if (sending) { toast("Another upload is still running."); return; }
+  const stop = new AbortController(), todo = packs(list), total = list.reduce((t, [, f]) => t + f.size, 0) || 1;
+  sending = {stop};
+  let saved = 0, sent = 0, bad = null, shown = 0; const failed = [];
+  const draw = () => { $("sendText").textContent = "Uploading " + name + ": " + saved.toLocaleString() + " of " + plural(list.length, "file"); $("sendBar").value = sent / total; };
+  $("sending").hidden = false; draw();
+  const sendPack = async pack => {
+    for (let tries = 0;; tries++) {
+      try { return await (await api("/api/upload_pack?path=" + encodeURIComponent(into), {method:"POST", body:packBody(pack), signal:stop.signal})).json(); }
+      catch (e) {      // a dropped connection is worth another go, a refusal is not
+        if (e.name === "AbortError" || tries >= 2 || !(e.status === 0 || e.status >= 500)) throw e;
+        await new Promise(r => setTimeout(r, 1000 * (tries + 1)));
+      }
+    }
+  };
+  const worker = async () => {
+    for (let pack; !bad && (pack = todo.shift());) {
+      try { const r = await sendPack(pack); saved += r.saved; failed.push(...r.failed); }
+      catch (e) { bad ||= e; return; }
+      sent += pack.reduce((t, [, f]) => t + f.size, 0); draw();
+      if (Date.now() - shown > 2000) { shown = Date.now(); refreshTree(); }      // let it appear as it arrives
+    }
+  };
+  await Promise.all([1, 2, 3].map(worker));
+  sending = null; $("sending").hidden = true;
+  await refreshTree(); countChanges();
+  if (bad) toast((bad.name === "AbortError" ? "Upload stopped. " : bad.message + " ") + saved.toLocaleString() + " of " + plural(list.length, "file") + " arrived.");
+  else if (failed.length) toast(plural(failed.length, "file") + " could not be saved. First: " + failed[0].path + ", " + failed[0].why);
+  else toast("Uploaded " + name);
+  return !bad;
+}
+function uploadFiles(files){
+  if (files.length) return sendAll(files.map(f => [f.name, f]), SELECTED, files.length === 1 ? files[0].name : plural(files.length, "file"));
 }
 // ---- a folder from the person's own computer
 // When the server runs on that computer it can search the disk, and the
@@ -870,29 +926,31 @@ function addFolder(){
   d.showModal(); find.focus();
   api("/api/computer?q=" + encodeURIComponent("warm up")).catch(() => {});   // read the disk while they type
 }
+// Left out of an upload: things tools make again, which are often most of a folder.
 const SKIP = /(^|\/)(\.git|node_modules|__pycache__|\.venv|venv|dist|build|\.mypy_cache|\.pytest_cache)\//;
 async function sendFolder(files){
-  const keep = files.filter(f => !SKIP.test(f.webkitRelativePath)), mb = keep.reduce((t, f) => t + f.size, 0) / 1e6;
+  if (!files.length) return;
+  const name = files[0].webkitRelativePath.split("/")[0];
+  const inside = f => f.webkitRelativePath.slice(name.length + 1);
+  // A Python environment can have any name, but always holds this file.
+  const envs = files.map(inside).filter(p => p.endsWith("/pyvenv.cfg")).map(p => p.slice(0, -"pyvenv.cfg".length));
+  const keep = [], left = new Set();
+  for (const f of files) {
+    const p = inside(f), env = envs.find(e => p.startsWith(e)), m = !env && p.match(SKIP);
+    if (env) left.add(env.slice(0, -1)); else if (m) left.add(m[2]); else keep.push(f);
+  }
+  const mb = keep.reduce((t, f) => t + f.size, 0) / 1e6, names = [...left];
   if (!keep.length) { toast("There is nothing to upload in that folder."); return; }
-  const name = keep[0].webkitRelativePath.split("/")[0];
-  if (!await ask({title:"Upload " + name + "?", ok:"Upload", body:keep.length + (keep.length === 1 ? " file, " : " files, ") + (mb < 1 ? "under 1" : Math.round(mb)) +
+  if (!await ask({title:"Upload " + name + "?", ok:"Upload", body:plural(keep.length, "file") + ", " + (mb < 1 ? "under 1" : Math.round(mb).toLocaleString()) +
       " MB. This is a copy: changes made here don't reach your computer until you download the folder or push it to GitHub." +
+      (names.length ? "\nLeft out: " + names.slice(0, 6).join(", ") + (names.length > 6 ? " and " + (names.length - 6) + " more" : "") + "." : "") +
       (ENTRIES.some(r => r.name === name) ? "\nFiles with the same names in " + name + " here will be replaced." : "")})) return;
-  let done = 0, bad = null; const todo = keep.slice();
-  const worker = async () => {
-    for (let f; !bad && (f = todo.shift());) {
-      try { await api("/api/upload?path=" + encodeURIComponent(parent(f.webkitRelativePath)) + "&name=" + encodeURIComponent(f.name), {method:"POST", body:f}); }
-      catch (e) { bad = e; return; }
-      if (++done % 10 === 0) toast("Uploading " + name + ": " + done + " of " + keep.length);
-    }
-  };
-  await Promise.all([1, 2, 3, 4].map(worker));
-  await reveal(name); countChanges();
-  toast(bad ? "Upload stopped after " + done + " of " + keep.length + " files. " + bad.message : "Uploaded " + name);
+  if (await sendAll(keep.map(f => [f.webkitRelativePath, f]), ".", name)) { OPEN.add(name); refreshTree("."); }
 }
 $("dirPick").onchange = e => { sendFolder([...e.target.files]); e.target.value = ""; };
 
 const findFiles = searcher($("filter"), rows => { FOUND = rows; renderTree(); });
+$("sendStop").onclick = () => sending?.stop.abort();
 $("filter").oninput = findFiles;
 $("treeSync").onclick = () => refreshTree();
 $("upPick").onchange = e => { uploadFiles([...e.target.files]); e.target.value = ""; };
@@ -1030,7 +1088,7 @@ $("saveBtn").onclick = saveFile;
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveFile(); }
 });
-addEventListener("beforeunload", e => { if ([...FILES.values()].some(dirty)) e.preventDefault(); });
+addEventListener("beforeunload", e => { if (sending || [...FILES.values()].some(dirty)) e.preventDefault(); });
 
 // ---- changes -----------------------------------------------------------------
 function diffPre(lines){         // lines: [kind, text], kind is a, d, h or ""
@@ -1312,6 +1370,9 @@ function renderAll(){
     }
   }
   if (!messages.length) hello();
+  // The error itself is gone after a reload. Don't leave a question hanging.
+  if (!turn && messages.at(-1)?.role === "user") addNote("This message got no answer.", true,
+    el("button", {class:"edge", onclick: e => { if (turn) return; e.currentTarget.closest(".note").remove(); run(); }}, "Try again"));
   follow(true);
 }
 
@@ -1567,6 +1628,14 @@ $("setForm").onsubmit = async e => {
 };
 
 // ---- go ---------------------------------------------------------------------------------------
+// The pod's page and the computer's look the same and hold different files.
+function drawWhere(){
+  const w = $("where");
+  w.hidden = false; w.className = ON_POD ? "pod" : ""; w.textContent = ON_POD ? "On the pod" : "On your computer";
+  w.title = ON_POD ? "This page works on the pod's own files." : "This page works on the files on the computer it runs on.";
+  $("podNote").hidden = !ON_POD;
+  if (ON_POD) document.title = "Qwen Coder (pod)";
+}
 let started = false;
 async function init(){
   refreshTree(); loadActions(); checkModel(); countChanges();
@@ -1578,7 +1647,7 @@ async function init(){
   setInterval(() => { if (!document.hidden && !turn) checkModel(); }, 20000);
   try {
     const c = await getJSON("/api/config");
-    $("thinkBtn").setAttribute("aria-pressed", !!c.thinking); ON_POD ||= c.on_pod;
+    $("thinkBtn").setAttribute("aria-pressed", !!c.thinking); ON_POD ||= c.on_pod; drawWhere();
   } catch (e) {}
   $("input").focus();
 }

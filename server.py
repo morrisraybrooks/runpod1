@@ -1786,6 +1786,44 @@ async def api_upload(request: Request, path: str = ".", name: str = ""):
         raise HTTPException(400, str(e))
 
 
+def _save_pack(folder: str, data: bytes) -> dict:
+    """Write a pack of files: 4 bytes of header length, a JSON header with the
+    path and size, then the contents, over and over."""
+    view, at, saved, failed = memoryview(data), 0, 0, []
+    while at < len(view):
+        start = at + 4 + int.from_bytes(view[at:at + 4], "big")
+        head = json.loads(bytes(view[at + 4:start]))
+        name, size = str(head["path"]), int(head["size"])
+        at = start + size
+        if size < 0 or at > len(view):
+            raise ValueError("the upload was cut short")
+        try:
+            dest = safe_path(name if folder in (".", "") else folder.rstrip("/") + "/" + name)
+            body = view[start:at]
+            # Sending a folder again should not pile up backups of what is
+            # already here.
+            if not (dest.is_file() and dest.stat().st_size == size and dest.read_bytes() == body):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                backup(dest)
+                dest.write_bytes(body)
+            saved += 1
+        except (OSError, ValueError) as e:
+            failed.append({"path": name, "why": getattr(e, "strerror", None) or str(e)})
+    return {"saved": saved, "failed": failed}
+
+
+@app.post("/api/upload_pack")
+async def api_upload_pack(request: Request, path: str = "."):
+    """Many files in one request. One request each made a folder of a few
+    thousand small files take minutes."""
+    check_auth(request)
+    data = await request.body()
+    try:
+        return await run_in_threadpool(_save_pack, path, data)
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(400, str(e))
+
+
 def _zip_response(folder: pathlib.Path):
     import tempfile, zipfile
     from starlette.background import BackgroundTask

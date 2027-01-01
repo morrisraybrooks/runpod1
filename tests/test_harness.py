@@ -915,6 +915,30 @@ def main():
           sum(m.msg_chars(x) for x in kept))
     check("and it says it was shortened", "trim" in json.dumps(kept).lower())
 
+    # ---------------- many files in one upload
+    def pack(*files):
+        out = b""
+        for name, body in files:
+            head = json.dumps({"path": name, "size": len(body)}).encode()
+            out += len(head).to_bytes(4, "big") + head + body
+        return out
+    def send(data, token=m.TOKEN):
+        return c.post("/api/upload_pack?path=up", content=data, headers={"x-token": token})
+    up = m.WORKSPACE / "up"
+    r = send(pack(("a/b.bin", bytes(range(256))), ("../../../out.txt", b"no"), ("c.txt", b"")))
+    check("a pack saves its files", r.json()["saved"] == 2
+          and (up / "a/b.bin").read_bytes() == bytes(range(256)) and (up / "c.txt").exists(), r.text)
+    check("a pack can't write outside the workspace",
+          [f["path"] for f in r.json()["failed"]] == ["../../../out.txt"], r.text)
+    send(pack(("a/b.bin", bytes(range(256)))))
+    check("the same file again makes no backup", not m.backup_versions("up/a/b.bin"))
+    send(pack(("a/b.bin", b"new")))
+    check("a replaced file is backed up", len(m.backup_versions("up/a/b.bin")) == 1)
+    check("a cut-off pack is refused", send(pack(("d.txt", b"hello"))[:-2]).status_code == 400
+          and not (up / "d.txt").exists())
+    check("garbage is refused", send(b"\xff\xff\xff\xffzz").status_code == 400)
+    check("a pack needs the token", send(pack(("e.txt", b"x")), "nope").status_code == 401)
+
     if FAILED:
         print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))
         return 1

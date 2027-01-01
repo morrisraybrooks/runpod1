@@ -296,18 +296,64 @@ test('on a pod, a folder is uploaded and can be downloaded again', async ({ page
   fs.mkdirSync(path.join(src, 'lib'), { recursive: true }); fs.mkdirSync(path.join(src, 'node_modules'), { recursive: true });
   fs.writeFileSync(path.join(src, 'main.py'), 'go = 1\n'); fs.writeFileSync(path.join(src, 'lib/x.py'), 'x = 1\n');
   fs.writeFileSync(path.join(src, 'node_modules/big.js'), 'no');
+  fs.mkdirSync(path.join(src, 'my-env/lib'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'my-env/pyvenv.cfg'), 'home = /usr'); fs.writeFileSync(path.join(src, 'my-env/lib/y.py'), 'no');
+  fs.writeFileSync(path.join(src, '.hidden'), 'h'); fs.writeFileSync(path.join(src, 'empty \u00e9.txt'), '');
+  await expect(page.locator('#where')).toHaveText('On the pod');
+  await expect(page.locator('#podNote')).toBeVisible();
   await expect(async () => {
     await page.keyboard.press('Escape'); await page.click('#addBtn');
     await expect(page.locator('#menu')).toContainText('Upload a folder', { timeout: 500 });
   }).toPass();
   await page.setInputFiles('#dirPick', src);
-  await expect(page.locator('#askBody')).toContainText('2 files');
+  await expect(page.locator('#askBody')).toContainText('4 files');
+  await expect(page.locator('#askBody')).toContainText('my-env');
   await page.click('#askYes');
   await expect(page.locator('#toast')).toHaveText('Uploaded game');
   expect(read('game/lib/x.py')).toBe('x = 1\n');
+  expect(read('game/.hidden')).toBe('h'); expect(read('game/empty \u00e9.txt')).toBe('');
   expect(fs.existsSync(path.join(WS, 'game/node_modules'))).toBe(false);
+  expect(fs.existsSync(path.join(WS, 'game/my-env'))).toBe(false);
   await page.click('[aria-label="More for game"]');
   const down = page.waitForEvent('download');
   await page.click('#menu >> text=Download as a zip');
   expect((await down).suggestedFilename()).toBe('game.zip');
+});
+
+test('a folder of thousands of files uploads quickly and shows its progress', async ({ page }) => {
+  await page.route('**/api/config', async r => r.fulfill({ json: { ...(await (await r.fetch()).json()), on_pod: true } }));
+  let n = 0;
+  await page.route('**/api/upload_pack*', async r => {       // one drop, and the distance to a pod
+    if (++n === 2) return r.abort();
+    await new Promise(ok => setTimeout(ok, 150)); return r.continue();
+  });
+  await page.reload();
+  const src = path.join(process.env.QC_TEST_DIR, 'send/big');
+  for (let i = 0; i < 4000; i++) {
+    if (i % 100 === 0) fs.mkdirSync(path.join(src, 'd' + i / 100), { recursive: true });
+    fs.writeFileSync(path.join(src, 'd' + Math.floor(i / 100), i + '.txt'), 'file ' + i);
+  }
+  await page.setInputFiles('#dirPick', src);
+  await page.click('#askYes');
+  await expect(page.locator('#sendText')).toContainText(/Uploading big: [1-9][\d,]* of 4,000 files/);
+  await expect(page.locator('#toast')).toHaveText('Uploaded big', { timeout: 15000 });
+  await expect(page.locator('#sending')).toBeHidden();
+  expect(read('big/d39/3999.txt')).toBe('file 3999');
+  expect(execSync('find big -type f | wc -l', { cwd: WS }).toString().trim()).toBe('4000');
+  await expect(page.locator('#tree .open[title="big/d0"]')).toBeVisible();
+});
+
+test('an upload can be stopped', async ({ page }) => {
+  await page.route('**/api/upload_pack*', () => {});
+  await page.setInputFiles('#upPick', [{ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') }]);
+  await page.click('#sendStop');
+  await expect(page.locator('#toast')).toContainText('0 of 1 file arrived');
+  await expect(page.locator('#sending')).toBeHidden();
+});
+
+test('a question that failed still says so after a reload', async ({ page }) => {
+  await say(page, 'break'); await finished(page);
+  await page.reload();
+  await expect(page.locator('.note.bad')).toContainText('got no answer');
+  await expect(page.locator('.note.bad button')).toHaveText('Try again');
 });
