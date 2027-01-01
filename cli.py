@@ -100,103 +100,83 @@ def api_stream(endpoint, data=None):
 
 # ============================================================ CHAT
 
-def cmd_chat(args):
-    """Chat with the model."""
-    prompt = args.prompt
-    thinking = getattr(args, 'thinking', False)
-    
-    if args.interactive:
-        # Interactive chat mode
-        print("\n=== Interactive Chat Mode (type 'quit' or 'exit' to end) ===\n")
-        history = []
-        
-        while True:
-            try:
-                user_input = input("\n> ").strip()
-                if not user_input:
-                    continue
-                if user_input.lower() in ('quit', 'exit', 'q'):
-                    break
-                
-                # Send message
-                messages = [{"role": "user", "content": user_input}]
-                data = {
-                    "messages": messages,
-                    "thinking": thinking
-                }
-                
-                r = api_stream("/api/chat", data=data)
-                print("\nAssistant:", end="", flush=True)
-                
-                for chunk in r.iter_lines():
-                    if not chunk:
-                        continue
-                    try:
-                        line = chunk.decode('utf-8')
-                        if line.startswith("data:"):
-                            line = line[5:].strip()
-                        if line and line != "[DONE]":
-                            data = json.loads(line)
-                            if data.get("type") == "text":
-                                print(data.get("delta", ""), end="", flush=True)
-                            elif data.get("type") == "thinking":
-                                pass  # Thinking content
-                            elif data.get("type") == "tool":
-                                print(f"\n[Tool: {data.get('tool')}]")
-                                print(f"  Result: {data.get('result', '')[:200]}")
-                            elif data.get("type") == "done":
-                                print()
-                                break
-                            elif data.get("type") == "error":
-                                print(f"\nError: {data.get('error')}")
-                                break
-                    except json.JSONDecodeError:
-                        continue
-                
-            except KeyboardInterrupt:
-                print("\nUse 'quit' or 'exit' to end the chat.")
-            except Exception as e:
-                print(f"\nError: {e}", file=sys.stderr)
-                break
-        
-        print("\nChat session ended.")
-        
-    else:
-        # Single message mode
-        messages = [{"role": "user", "content": prompt}]
-        data = {
-            "messages": messages,
-            "thinking": thinking
-        }
-        
-        r = api_stream("/api/chat", data=data)
-        print("\nAssistant:", end="", flush=True)
-        
+def run_turn(messages, thinking):
+    """Send a conversation and print the reply as it streams in.
+
+    Returns the conversation including the reply and any tool calls, or None
+    if the turn did not finish.
+    """
+    r = api_stream("/api/chat", data={"messages": messages, "thinking": thinking})
+    print("\nAssistant:", end="", flush=True)
+    try:
         for chunk in r.iter_lines():
             if not chunk:
                 continue
             try:
-                line = chunk.decode('utf-8')
-                if line.startswith("data:"):
-                    line = line[5:].strip()
-                if line and line != "[DONE]":
-                    data = json.loads(line)
-                    if data.get("type") == "text":
-                        print(data.get("delta", ""), end="", flush=True)
-                    elif data.get("type") == "thinking":
-                        pass
-                    elif data.get("type") == "tool":
-                        print(f"\n[Tool: {data.get('tool')}]")
-                        print(f"  Result: {data.get('result', '')[:200]}")
-                    elif data.get("type") == "done":
-                        print()
-                        break
-                    elif data.get("type") == "error":
-                        print(f"\nError: {data.get('error')}")
-                        break
-            except json.JSONDecodeError:
+                event = json.loads(chunk)
+            except ValueError:
                 continue
-        print()
+            kind = event.get("type")
+            if kind == "text":
+                print(event.get("delta", ""), end="", flush=True)
+            elif kind == "tool":
+                print(f"\n[Tool: {event.get('tool')}]")
+                print(f"  Result: {event.get('result', '')[:200]}")
+            elif kind in ("note", "stalled", "limit"):
+                print(f"\n[{event.get('note')}]")
+            elif kind == "done":
+                print()
+                return event.get("messages")
+            elif kind == "error":
+                print(f"\nError: {event.get('error')}")
+                return None
+        print("\nError: the connection closed before the reply finished.")
+    except requests.exceptions.RequestException as e:
+        print(f"\nError: the connection failed before the reply finished: {e}")
+    finally:
+        r.close()
+    return None
+
+
+def cmd_chat(args):
+    """Chat with the model."""
+    thinking = getattr(args, 'thinking', False)
+
+    if not args.interactive:
+        run_turn([{"role": "user", "content": args.prompt}], thinking)
+        return
+
+    print("\n=== Interactive Chat Mode (type 'quit' or 'exit' to end) ===\n")
+    history = []
+
+    while True:
+        try:
+            user_input = input("\n> ").strip()
+        except KeyboardInterrupt:
+            print("\nUse 'quit' or 'exit' to end the chat.")
+            continue
+        except EOFError:
+            break
+        if not user_input:
+            continue
+        if user_input.lower() in ('quit', 'exit', 'q'):
+            break
+
+        # Only a finished turn becomes history, so a failed one cannot leave a
+        # half-written exchange that every later request would carry.
+        updated = None
+        try:
+            updated = run_turn(history + [{"role": "user", "content": user_input}], thinking)
+        except KeyboardInterrupt:
+            print("\nStopped. Use 'quit' or 'exit' to end the chat.")
+        except SystemExit:
+            pass    # api_stream has already printed why the request failed
+        if updated is None:
+            print("(That message was not added to the conversation.)")
+        else:
+            history = updated
+
+    print("\nChat session ended.")
 
 
 # ============================================================ FILES
