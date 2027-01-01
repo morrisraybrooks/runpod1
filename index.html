@@ -1173,7 +1173,8 @@ async function openTerminal(){
   if (!sock || sock.readyState > 1) connectTerminal();
 }
 function connectTerminal(){
-  const s = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/terminal_ws?token=" + encodeURIComponent(TOKEN));
+  const s = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/terminal_ws",
+    ["qwen", [...new TextEncoder().encode(TOKEN)].map(b => b.toString(16).padStart(2, "0")).join("")]);   // not in the address, which gets logged
   $("termState").textContent = "Connecting…"; $("termAgain").hidden = true;
   s.onopen = () => { $("termState").textContent = "Connected"; tell({type:"resize", rows:term.rows, cols:term.cols}); };
   s.onmessage = e => term.write(e.data);
