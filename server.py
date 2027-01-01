@@ -1089,7 +1089,7 @@ def with_pictures(messages):
         if isinstance(m, dict) and m.get("tool_call_id") == call:
             while i + 1 < len(messages) and messages[i + 1].get("role") == "tool":
                 i += 1
-            parts = [{"type": "text", "text": "[Pictures of the page from check_page: "
+            parts = [{"type": "text", "text": "[Pictures of the page from check_page, with test words typed in: "
                       + ", then ".join(f"{n} size" for n, _ in pictures) + "]"}]
             parts += [{"type": "image_url", "image_url": {"url": u}} for _, u in pictures]
             return messages[:i + 1] + [{"role": "user", "content": parts}] + messages[i + 1:]
@@ -1529,7 +1529,7 @@ SYSTEM_PROMPT = (
     "\n"
     "Building screens and web pages:\n"
     "- Think about what the person does there, and make the main action the most obvious thing.\n"
-    "- Text 16 px or bigger, strong contrast, buttons at least 44 px high, a label on every box.\n"
+    "- Main text 18 px or bigger and nothing under 16 px, strong contrast, buttons at least 44 px high, a label on every box.\n"
     "- A few colours, one font, even spacing in steps of 8 px, things lined up with each other.\n"
     "- It must fit a phone: include the viewport tag, no fixed widths, let rows wrap.\n"
     "- Every button must do something that can be seen. Show what happens while it waits, when "

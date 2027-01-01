@@ -26,7 +26,10 @@ Chromium on the computer that runs the server, before the reply ends.
 - **Pictures** at computer and phone size go to the model, if it can see, and
   into the chat for you.
 - **Broken things:** script errors, files that don't load, and buttons that do
-  nothing. It presses up to 25 buttons, and nothing they try to send goes out.
+  nothing. It fills in the boxes with test words and
+  presses up to 25 buttons, and nothing they try to send goes out.
+- **The page with things on it.** If pressing a button adds something, such as a
+  row to a list, the page is checked and pictured again.
 - **Hard to use:** text that is small, pale or cut off, sideways scrolling,
   things lying on top of buttons, boxes without a label.
 - Problems go back to the model, up to 3 times per reply. The last line tells

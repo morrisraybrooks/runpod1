@@ -190,7 +190,7 @@ MEASURE = r"""((phone) => {
   const out = {};
   const say = (what, where) => { const l = out[what] ||= []; if (!l.includes(where)) l.push(where); };
   const name = e => {
-    const words = (e.innerText || e.value || e.placeholder || e.getAttribute('aria-label') || e.alt || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    const words = (e.innerText || (e.type === 'submit' || e.type === 'button' ? e.value : '') || e.placeholder || e.getAttribute('aria-label') || e.alt || '').trim().replace(/\s+/g, ' ').slice(0, 40);
     return e.tagName.toLowerCase() + (e.id ? '#' + e.id : e.classList[0] ? '.' + e.classList[0] : '') + (words ? ' "' + words + '"' : '');
   };
   const seen = e => { const s = getComputedStyle(e), r = e.getBoundingClientRect();
@@ -213,9 +213,9 @@ MEASURE = r"""((phone) => {
     const own = [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
     if (own) {
       const px = parseFloat(s.fontSize);
-      if (px < 14) say('has text smaller than 14 px', name(e) + ' ' + px.toFixed(0) + ' px');
+      if (px < 16) say('has text smaller than 16 px', name(e) + ' ' + px.toFixed(0) + ' px');
       const a = rgb(s.color), b = behind(e);
-      if (a && b && a[3] === 1 && !e.closest('[disabled]')) {
+      if (a && b && a[3] === 1 && !e.closest('[disabled]') && /[\p{L}\p{N}]/u.test(e.innerText)) {
         const [x, y] = [light(a), light(b)].sort((p, q) => q - p), c = (x + .05) / (y + .05);
         if (c < (px >= 24 || (px >= 18.5 && +s.fontWeight >= 700) ? 3 : 4.5)) say('has text that is hard to read against its background', name(e) + ' contrast ' + c.toFixed(1));
       }
@@ -241,48 +241,68 @@ MEASURE = r"""((phone) => {
   return out;
 })(%s)"""
 
-# Put something in the empty boxes, then list what can be clicked.
+# Helpers for pressing buttons. __n counts visible effects.
 PREPARE = r"""(() => {
+  window.__n = 0;
+  window.__used = new WeakSet();
+  new MutationObserver(l => window.__n += l.length).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  for (const ev of ['play', 'scroll', 'fullscreenchange', 'toggle']) document.addEventListener(ev, () => window.__n++, true);
+  window.open = () => { window.__n++; return null; };
+  return !!document.querySelector('canvas, audio, video');
+})()"""
+
+# Put something in the empty boxes. Long words, because short ones always fit.
+FILL = r"""(() => {
   for (const e of document.querySelectorAll('input, textarea')) {
-    if (e.disabled || e.readOnly || e.value) continue;
-    const v = {number: '3', email: 'ann@example.com', date: '2026-01-15', url: 'https://example.com', tel: '5550100',
-      text: 'Test', search: 'Test', password: 'Test1234', textarea: 'Test'}[e.type];
+    if (e.disabled || e.readOnly || e.value || !e.offsetParent) continue;
+    const long = 'A rather long name that may not fit on one line';
+    const v = {number: '3', email: 'ann@example.com', date: '2026-01-15', time: '10:30', month: '2026-01', url: 'https://example.com',
+      tel: '5550100', text: long, search: 'a', password: 'Test1234', textarea: long}[e.type];
     if (!v) continue;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, v);
     e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true}));
   }
-  window.__n = 0;
-  new MutationObserver(l => window.__n += l.length).observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
-  for (const ev of ['play', 'scroll', 'fullscreenchange', 'toggle']) document.addEventListener(ev, () => window.__n++, true);
-  window.open = () => { window.__n++; return null; };
-  window.__els = [...document.querySelectorAll('button, [role=button], input[type=submit], input[type=button], input[type=checkbox], input[type=radio], select, a[href^="#"], summary, [onclick]')];
-  return {count: window.__els.length, drawn: !!document.querySelector('canvas, audio, video')};
 })()"""
 
-AIM = r"""((i) => { const e = window.__els?.[i]; if (!e || !e.isConnected || e.disabled) return null;
-  e.scrollIntoView({block: 'center', behavior: 'instant'}); const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-  if (r.width < 2 || r.height < 2 || s.visibility === 'hidden') return null;
-  const x = r.left + r.width / 2, y = r.top + r.height / 2, top = document.elementFromPoint(x, y);
-  if (!top || (top !== e && !e.contains(top))) return null;
-  return {x, y, button: e.matches('button, [role=button], input[type=submit], input[type=button], [onclick]'),
-    name: (e.innerText || e.value || e.getAttribute('aria-label') || e.id || e.tagName).trim().slice(0, 40)}; })(%d)"""
+# The next thing to press, also if it appeared only now. Whatever takes things
+# away comes last, so that the page has been seen full by then. At most two
+# with the same name: a list may have a Delete in every row.
+NEXT = r"""((done) => {
+  const name = e => (e.innerText || (e.type === 'checkbox' || e.type === 'radio' ? '' : e.value) || e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.id || e.tagName).trim().slice(0, 40);
+  const away = e => /delete|remove|clear|reset|cancel|close|log ?out|×|✕|🗑/i.test(name(e) + ' ' + e.id + ' ' + e.className + ' ' + (e.title || ''));
+  const all = [...document.querySelectorAll('button, [role=button], input[type=submit], input[type=button], input[type=checkbox], input[type=radio], select, a[href^="#"], summary, [onclick]')]
+    .filter(e => !window.__used.has(e) && !e.disabled && (done[name(e)] || 0) < 2);
+  for (const e of [...all.filter(e => !away(e)), ...all.filter(away)]) {
+    window.__used.add(e);
+    e.scrollIntoView({block: 'center', behavior: 'instant'});
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+    if (r.width < 2 || r.height < 2 || s.visibility === 'hidden') continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2, top = document.elementFromPoint(x, y);
+    if (!top || (top !== e && !e.contains(top))) continue;
+    return {x, y, name: name(e), button: e.matches('button, [role=button], input[type=submit], input[type=button], [onclick]')};
+  }
+  return null;
+})(%s)"""
 
 STATE = r"""JSON.stringify([window.__n, location.href, document.activeElement?.matches('input, textarea') ? document.activeElement.id : '',
   [...document.querySelectorAll('input, textarea, select')].map(e => [e.value, e.checked])])"""
 
+MUCH = "document.body ? document.body.querySelectorAll('*').length : 0"
 
-def try_buttons(b, url, until):
-    """Click everything once. Returns problems found by doing that."""
-    problems = []
+
+def try_buttons(b, url, until, grown):
+    """Press everything once. Returns problems found by doing that. Calls
+    grown() when the page has more on it than ever before."""
+    problems, done = [], {}
     b.only_read = True              # a button must not really send or delete anything
-    ready = b.js(PREPARE)
-    clicked = 0
-    for i in range(min(ready["count"], MAX_CLICKS)):
-        if time.time() > until:
-            break
-        at = b.js(AIM % i)
+    drawn = b.js(PREPARE)
+    most, clicked = b.js(MUCH), 0
+    while clicked < MAX_CLICKS and time.time() < until:
+        b.js(FILL)
+        at = b.js(NEXT % json.dumps(done))
         if not at:
-            continue
+            break
+        done[at["name"]] = done.get(at["name"], 0) + 1
         b.wait(0.05)
         state, asked, before, blocked = b.js(STATE), b.requests, len(b.errors), b.blocked
         b.loaded = False
@@ -295,14 +315,17 @@ def try_buttons(b, url, until):
         if b.blocked > blocked:
             fresh = []              # it failed because nothing may be sent
         problems += [f'clicking "{at["name"]}" gives a {e}' for e in fresh]
-        gone = not b.js("!!window.__els")
-        if gone:                    # it went to another page
+        if not b.js("!!window.__used"):     # it went to another page
             b.wait(5, lambda: b.loaded)
             b.open(url)
             b.js(PREPARE)
-        elif (at["button"] and not fresh and not ready["drawn"] and b.requests == asked
+        elif (at["button"] and not fresh and not drawn and b.requests == asked
               and b.js(STATE) == state):
             problems.append(f'clicking "{at["name"]}" changes nothing on the page')
+        now = b.js(MUCH)
+        if now > most:
+            most = now
+            grown()
     b.only_read = False
     return problems, clicked
 
@@ -323,8 +346,25 @@ def look(url: str, click: bool) -> Result:
     until = time.time() + MAX_SECONDS
     r = Result()
     b = Browser(program)
+    looks = {}                      # what -> size -> where
+    full = []                       # pictures of the page with the most on it
+
+    def measure(name, phone):
+        for what, where in (b.js(MEASURE % json.dumps(phone)) or {}).items():
+            known = looks.setdefault(what, {}).setdefault(name, [])
+            known += [w for w in where if w not in known]
+
+    def grown():
+        """Something was added to the page, so look at it again."""
+        pictures = []
+        for name, width, height, phone in reversed(SIZES):      # ends at computer size
+            b.size(width, height, phone)
+            b.wait(0.15)
+            measure(name, phone)
+            pictures.insert(0, (name, b.picture(width, height)))
+        full[:] = pictures
+
     try:
-        looks = {}
         for name, width, height, phone in SIZES:
             b.size(width, height, phone)
             if not b.open(url):
@@ -332,21 +372,20 @@ def look(url: str, click: bool) -> Result:
             if not (b.js("document.body?.innerText.trim().length") or
                     b.js("!!document.querySelector('canvas, img, svg, video, input, button')")):
                 b.error("the page is empty")
-            for what, where in (b.js(MEASURE % json.dumps(phone)) or {}).items():
-                looks.setdefault(what, {}).setdefault(name, where)
+            measure(name, phone)
             r.pictures.append((name, b.picture(width, height)))
         r.broken += b.errors
-        for what, by_size in looks.items():
-            sizes = " and ".join(by_size)
-            where = next(iter(by_size.values()))
-            more = f", and {len(where) - 6} more" if len(where) > 6 else ""
-            r.looks.append(f"at {sizes} size it {what}: {'; '.join(where[:6])}{more}")
         if click and r.pictures and time.time() < until:
             b.size(*SIZES[0][1:])
             b.open(url)
             b.errors.clear()
-            found, r.clicked = try_buttons(b, url, until)
+            found, r.clicked = try_buttons(b, url, until, grown)
             r.broken += [f for f in dict.fromkeys(found) if f not in r.broken]
+            r.pictures = full or r.pictures
+        for what, by_size in looks.items():
+            where = list(dict.fromkeys(w for l in by_size.values() for w in l))
+            more = f", and {len(where) - 6} more" if len(where) > 6 else ""
+            r.looks.append(f"at {' and '.join(by_size)} size it {what}: {'; '.join(where[:6])}{more}")
     finally:
         b.close()
     return r

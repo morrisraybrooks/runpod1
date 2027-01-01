@@ -142,6 +142,25 @@ check("the program is stopped afterwards", not look.wait_for("http://127.0.0.1:1
 check("websites are refused", m.tool_check_page("https://example.com/").startswith("(refused"))
 check("a broken start command says why", "No such file" in m.tool_check_page("http://localhost:18766/", "python3 nope.py"))
 
+# ------------------------------------------------ a page that fills up
+TRIPS = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Trips</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><style>
+body{font:18px sans-serif;margin:16px;color:#222}button,input{font:inherit;min-height:44px;max-width:100%}
+li{white-space:nowrap}li small{font-size:16px;color:#bbb}</style></head><body><h1>Trips</h1>
+<form id="f"><label>Place <input id="place" required></label><button>Add</button></form><ul id="l"></ul>
+<script>f.onsubmit = e => { e.preventDefault(); const li = document.createElement('li'), b = document.createElement('button');
+li.innerHTML = '<span></span> <small>today</small>'; li.firstChild.textContent = place.value; b.textContent = 'Delete';
+b.onclick = () => gone(); li.append(b); l.append(li); f.reset(); }</script></body></html>"""
+project({"index.html": TRIPS})
+told = m.tool_check_page("index.html")
+check("a row that runs off a phone is found once there is one", "at phone size it runs off the side" in told, told)
+check("and pale text in it", "small \"today\"" in told, told)
+check("and its Delete button is pressed", 'clicking "Delete" gives a script error' in told, told)
+check("the pictures show the page with things on it", len(m.this_turn().pictures[1]) == 2)
+project({"index.html": TRIPS.replace("white-space:nowrap", "overflow-wrap:anywhere").replace("#bbb", "#444").replace("gone()", "li.remove()").replace("</h1>", "</h1><p style=color:#eee>🏕</p>")})
+told = m.tool_check_page("index.html")
+check("and nothing is found once those are fixed", told.startswith("(no problems found)"), told)
+
 # ------------------------------------------------ no browser
 project({})
 real, look.find_browser = look.find_browser, lambda: ""
