@@ -32,6 +32,7 @@ import json
 import time
 import codecs
 import signal
+import socket
 import asyncio
 import threading
 import fnmatch
@@ -40,6 +41,7 @@ import subprocess
 import secrets
 import pathlib
 import requests
+import urllib3
 from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
@@ -1927,6 +1929,45 @@ async def undo(request: Request):
     return {"ok": True, "path": target, "restored_from": newest.name,
             "steps_left": left}
 
+# The open connection to the model, by worker thread, so Stop can cut it. The
+# worker itself may be blocked on it, before the first word or in a long reply.
+_MODEL_SOCKETS = {}
+
+
+def _noting_socket(base):
+    class Noting(base):
+        def connect(self):
+            super().connect()
+            _MODEL_SOCKETS[threading.get_ident()] = self.sock
+    return Noting
+
+
+class _HTTPPool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _noting_socket(urllib3.HTTPConnectionPool.ConnectionCls)
+
+
+class _HTTPSPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _noting_socket(urllib3.HTTPSConnectionPool.ConnectionCls)
+
+
+class _ModelAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *a, **kw):
+        super().init_poolmanager(*a, **kw)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
+
+
+def hang_up(ident):
+    """Cut a worker thread's connection to the model, which stops the model."""
+    sock = _MODEL_SOCKETS.pop(ident, None)
+    if sock is None:
+        return
+    try:
+        # The plain socket's shutdown also wakes a thread blocked in TLS.
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except (OSError, TypeError):
+        pass                    # already closed
+
+
 def stream_completion(messages, thinking=None):
     """Stream one model turn. Yields ('text', delta) as tokens arrive, then
     one final ('final', assistant_message) with content + any tool_calls."""
@@ -1935,16 +1976,23 @@ def stream_completion(messages, thinking=None):
     if not (THINKING_DEFAULT if thinking is None else thinking):
         # Qwen3 and friends read this out of the chat template.
         payload["chat_template_kwargs"] = {"enable_thinking": False}
-    try:
-        r = requests.post(f"{current_backend()}/chat/completions", json=payload,
-                          stream=True, timeout=600)
-    except requests.ConnectionError:
-        raise RuntimeError(f"No model is answering at {current_backend()}. "
-                           "Check that the pod is running and has finished loading.")
-    # Closing matters: pressing Stop abandons this generator, and the model
-    # only stops working when its connection goes away.
-    with r:
-        yield from _read_completion(r)
+    with requests.Session() as session:
+        session.mount("http://", _ModelAdapter())
+        session.mount("https://", _ModelAdapter())
+        try:
+            r = session.post(f"{current_backend()}/chat/completions", json=payload,
+                             stream=True, timeout=600)
+        except requests.ConnectionError:
+            _MODEL_SOCKETS.pop(threading.get_ident(), None)
+            raise RuntimeError(f"No model is answering at {current_backend()}. "
+                               "Check that the pod is running and has finished loading.")
+        # Closing matters: pressing Stop abandons this generator, and the model
+        # only stops working when its connection goes away.
+        try:
+            with r:
+                yield from _read_completion(r)
+        finally:
+            _MODEL_SOCKETS.pop(threading.get_ident(), None)
 
 
 def _backend_error(r) -> str:
@@ -1998,6 +2046,8 @@ def _read_completion(r):
                 slot["name"] = fn["name"]
             if fn.get("arguments"):
                 slot["args"] += fn["arguments"]
+            # A long file is minutes of this, with nothing else to show.
+            yield ("preparing", slot["name"])
     msg = {"role": "assistant", "content": "".join(parts)}
     # Thinking is for the human, not for the history: sending it back confuses
     # the template and wastes context.
@@ -2165,6 +2215,7 @@ async def stream_turn(gen, every=PING_EVERY):
             yield line
     finally:
         stop.set()
+        hang_up(worker.ident)
         proc = _RUNNING.get(worker.ident)
         if proc:
             kill_group(proc)
@@ -2216,6 +2267,8 @@ async def chat(request: Request):
                         yield json.dumps({"type": "text", "delta": data}) + "\n"
                     elif kind == "thinking":
                         yield json.dumps({"type": "thinking", "delta": data}) + "\n"
+                    elif kind == "preparing":
+                        yield json.dumps({"type": "preparing", "tool": data}) + "\n"
                     else:
                         final = data
                 thought_chars = final.pop("_thought_chars", 0)

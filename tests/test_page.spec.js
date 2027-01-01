@@ -144,6 +144,25 @@ test('Stop ends the reply, and the next message knows what was said', async ({ p
   expect(sent[2].content).toContain('word9 ');
 });
 
+const lastSeen = async request => (await (await request.get('http://127.0.0.1:8091/seen')).json()).at(-1);
+
+test('Stop frees the model while it is writing a file', async ({ page, request }) => {
+  await say(page, 'story');
+  await expect(page.locator('#busyWhat')).toHaveText('Writing a file');
+  await page.click('#stop'); await finished(page);
+  await expect.poll(() => lastSeen(request), { timeout: 3000 }).toBe('hung up');
+  expect(fs.existsSync(path.join(WS, 'story.md'))).toBe(false);
+  await say(page, 'explain'); await finished(page);
+  await expect(page.locator('.ai h4')).toBeVisible();
+});
+
+test('Stop frees the model before its first word', async ({ page, request }) => {
+  await say(page, 'ponder');
+  await expect.poll(async () => JSON.stringify(await lastSeen(request))).toContain('ponder');
+  await page.click('#stop'); await finished(page);
+  await expect.poll(() => lastSeen(request), { timeout: 3000 }).toBe('hung up');
+});
+
 test('Stop also ends the command that is running', async ({ page }) => {
   const running = () => execSync("pgrep -fc '^sleep 47.11' || true").toString().trim();
   await say(page, 'sleep');
@@ -151,6 +170,7 @@ test('Stop also ends the command that is running', async ({ page }) => {
   await page.click('#stop');
   await expect.poll(running).toBe('0');
   await finished(page);
+  await expect(page.locator('.step .tag')).toHaveText('Stopped');
   await say(page, 'explain'); await finished(page);      // the history is still valid
   await expect(page.locator('.ai h4')).toBeVisible();
 });
@@ -234,7 +254,7 @@ test('search finds files and folders at any depth', async ({ page }) => {
   await expect(page.locator('.tab.cur')).toContainText('widget.py');
   await file(page, 'widgets').click();                  // a folder is shown in place
   await expect(page.locator('#filter')).toHaveValue('');
-  await expect(page.locator('#tree .row.cur .open[title="a/b/c/d/e/widgets"]')).toBeVisible();
+  await expect(page.locator('#tree .row.into .open[title="a/b/c/d/e/widgets"]')).toBeVisible();
   await page.fill('#filter', 'zzz');
   await expect(page.locator('#tree')).toContainText('No file or folder');
 });
@@ -246,7 +266,7 @@ test('a new folder can be put anywhere by searching', async ({ page }) => {
   await page.click('#newList >> text=main.cpp');
   await expect(page.locator('#newWhere')).toHaveText('src');
   await page.click('#create >> text=Create');
-  await expect(page.locator('#tree .row.cur .open')).toHaveAttribute('title', 'src/util');
+  await expect(page.locator('#tree .row.into .open')).toHaveAttribute('title', 'src/util');
   expect(fs.statSync(path.join(WS, 'src/util')).isDirectory()).toBe(true);
 });
 
@@ -258,7 +278,7 @@ test('a folder on the computer can be found, used and taken off again', async ({
   await page.locator('#addList button', { hasText: 'servo.cpp' }).first().click();
   await expect(page.locator('#addPick')).toHaveText(real);
   await page.click('#addYes');
-  await expect(page.locator('#tree .row.cur')).toContainText('robot arm');
+  await expect(page.locator('#tree .row.into')).toContainText('robot arm');
   await file(page, 'servo.cpp').click();
   await expect(page.locator('.monaco-editor .view-lines')).toContainText('angle');
   await page.keyboard.press('Control+Home'); await page.keyboard.type('// real');

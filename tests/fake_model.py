@@ -2,11 +2,12 @@
 """A stand-in for llama.cpp, so the page can be tested without a pod.
 
 It streams canned replies. Which one depends on words in the last message:
-"edit" edits calc.py, "slow" trickles text, "sleep" runs a long command,
+"edit" edits calc.py, "story" writes a long file, "ponder" says nothing for 30s, "slow" trickles text, "sleep" runs a long command,
 "break" answers with an error, "hostile" replies with HTML.
 Run:  python tests/fake_model.py 8091
 """
 import json
+import select
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,6 +61,12 @@ def reply(messages):
         return [{"content": "I added the comment and ran it. "}, {"content": "`add(2, 3)` gives **5**."}]
     if "sleep" in asked and last["role"] != "tool":
         return [call("run_bash", command="sleep 47.11; echo finished")]
+    if "story" in asked and last["role"] != "tool":
+        whole = call("write_file", path="story.md", content="Once. " * 2000)["tool_calls"][0]
+        args = whole["function"].pop("arguments")
+        return [{"tool_calls": [whole]}] + [
+            {"tool_calls": [{"index": 0, "function": {"arguments": args[i:i + 10]}}]}
+            for i in range(0, len(args), 10)]
     if "slow" in asked:
         return [{"content": f"word{i} "} for i in range(400)]
     if "hostile" in asked:
@@ -94,6 +101,12 @@ class Handler(BaseHTTPRequestHandler):
         SEEN.append(body["messages"])
         if "break" in str(body["messages"][-1]["content"]):
             return self.send_json({"error": {"message": "the request is too long"}}, 400)
+        # Like a model reading a long prompt: not even headers until it is done.
+        if "ponder" in str(body["messages"][-1]["content"]):
+            if select.select([self.connection], [], [], 30)[0]:
+                SEEN.append("hung up")
+                self.close_connection = True
+                return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
