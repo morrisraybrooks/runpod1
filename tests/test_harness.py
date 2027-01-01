@@ -305,6 +305,7 @@ def main():
             if self.payload is None:
                 raise ValueError("no json")
             return self.payload
+    real_get = m.requests.get
     m.requests.get = lambda url, timeout=10: FakeResp(backends[url.rsplit("/models", 1)[0]])
     check("model id read from an OpenAI-shaped /models", m.current_model() == "model-a")
     state["url"] = "http://pod-b/v1"
@@ -934,11 +935,12 @@ def main():
     pod = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Pod)
     threading.Thread(target=pod.serve_forever, daemon=True).start()
     real_backend = m.current_backend
+    fake_get, m.requests.get = m.requests.get, real_get    # an earlier test replaced it
     m.current_backend = lambda: f"http://127.0.0.1:{pod.server_port}/v1"
     kept, trimmed = m.compact([img_msg(500_000)])
     check("a photo sent to a pod is kept", trimmed == 0, trimmed)
     check("and the pod's real memory size is used", m.backend_ctx_tokens() == 131072)
-    m.current_backend = real_backend
+    m.current_backend, m.requests.get = real_backend, fake_get
     pod.shutdown()
 
     # a giant pasted TEXT message was never trimmable either: compact()
