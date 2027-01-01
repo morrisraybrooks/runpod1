@@ -31,6 +31,7 @@ import re
 import json
 import time
 import codecs
+import logging
 import signal
 import socket
 import asyncio
@@ -326,15 +327,28 @@ def check_auth(request: Request):
         raise HTTPException(status_code=401, detail="bad or missing token")
 
 async def check_auth_ws(websocket: WebSocket):
-    """Check auth for WebSocket connections."""
-    # Get token from query params or headers
-    token = websocket.query_params.get("token", "")
-    if not token:
-        # Try to get from cookies or subprotocols
-        token = websocket.headers.get("x-token", "")
+    """A browser can't set headers on a websocket, and a token in the address
+    ends up in logs, this server's and any proxy's. So the page sends it, in
+    hex, as a second subprotocol: "qwen, <hex>"."""
+    token = websocket.headers.get("x-token", "")
+    offered = websocket.scope.get("subprotocols") or []
+    if len(offered) == 2 and offered[0] == "qwen":
+        try:
+            token = bytes.fromhex(offered[1]).decode()
+        except ValueError:
+            pass
     if token != TOKEN:
         await websocket.close(code=1008, reason="bad or missing token")
         raise WebSocketDisconnect("bad or missing token")
+
+
+class HideToken(logging.Filter):
+    """A page still open from before the token left the address sends it there
+    until it is reloaded. Keep that out of the log too."""
+    def filter(self, record):
+        if record.args and "token=" in str(record.args):
+            record.msg, record.args = re.sub(r"token=[^&\s\"]+", "token=...", record.getMessage()), None
+        return True
 
 BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip",
                ".gz", ".xz", ".bz2", ".tar", ".7z", ".so", ".o", ".a", ".dylib",
@@ -2437,7 +2451,7 @@ async def terminal_ws(websocket: WebSocket):
         await check_auth_ws(websocket)
     except WebSocketDisconnect:
         return
-    await websocket.accept()
+    await websocket.accept("qwen" if "qwen" in websocket.scope.get("subprotocols", []) else None)
     import fcntl, pty, termios
     master, slave = pty.openpty()
     try:
@@ -2510,6 +2524,8 @@ def stop_with_parent():
 
 if __name__ == "__main__":
     import uvicorn
+    for name in ("uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).addFilter(HideToken())
     if PRIVATE:
         threading.Thread(target=stop_with_parent, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1" if PRIVATE else "0.0.0.0", port=PORT)

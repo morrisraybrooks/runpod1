@@ -12,8 +12,10 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FAILED = []
@@ -938,6 +940,40 @@ def main():
           and not (up / "d.txt").exists())
     check("garbage is refused", send(b"\xff\xff\xff\xffzz").status_code == 400)
     check("a pack needs the token", send(pack(("e.txt", b"x")), "nope").status_code == 401)
+
+    # ---------------- the login token stays out of the log
+    import socket
+    from websockets.sync.client import connect
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    secret = "s3cret-\u00e9 token"
+    with tempfile.TemporaryDirectory() as d, open(d + "/log", "w+") as log:
+        srv = subprocess.Popen([sys.executable, m.__file__], stdout=log, stderr=log,
+                               env={**os.environ, "QWEN_PORT": str(port), "QWEN_TOKEN": secret,
+                                    "QWEN_WORKSPACE": d, "QWEN_FOLDERS_FILE": d + "/f", "PYTHONUNBUFFERED": "1"})
+        def term(query="", **kw):
+            try:
+                with connect(f"ws://127.0.0.1:{port}/api/terminal_ws{query}", **kw) as ws:
+                    return bool(ws.recv(timeout=5))
+            except Exception:
+                return False
+        try:
+            for _ in range(100):
+                try:
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            check("the terminal opens with the token as a subprotocol",
+                  term(subprotocols=["qwen", secret.encode().hex()]))
+            check("a wrong one is refused", not term(subprotocols=["qwen", "00"]))
+            check("none is refused", not term())
+            check("a token in the address no longer works", not term("?token=s3cret-old"))
+        finally:
+            srv.terminate(); srv.wait(10)
+        log.seek(0); text = log.read()
+        check("and the token is not in the log", "token=..." in text and "s3cret" not in text
+              and secret.encode().hex() not in text, text[-600:])
 
     if FAILED:
         print("%d FAILED: %s" % (len(FAILED), ", ".join(FAILED)))
