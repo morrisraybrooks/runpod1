@@ -86,7 +86,8 @@
   .row.cur { background:var(--raise); box-shadow:inset 3px 0 0 var(--accent); }
   .row .open { flex:1; min-width:0; justify-content:flex-start; padding-right:.2rem; }
   .row button:hover { background:transparent; }
-  .row .nm { overflow:hidden; text-overflow:ellipsis; }
+  .row.into { background:var(--raise); }
+  .row .nm { text-align:left; overflow:hidden; text-overflow:ellipsis; }
   .row .dir { font-weight:600; }
   .row small { display:block; color:var(--muted); font-weight:400; line-height:1.2; overflow:hidden; text-overflow:ellipsis; text-align:left; }
   .row svg { color:var(--muted); }
@@ -730,7 +731,7 @@ async function loadChildren(row){
 
 function addRow(row, level, open, where){
   const dir = row.type === "dir";
-  const line = el("div", {class: "row" + ((dir ? row.path === SELECTED : row.path === CUR) ? " cur" : "")});
+  const line = el("div", {class: "row" + (!dir && row.path === CUR ? " cur" : dir && row.path === SELECTED ? " into" : "")});
   const b = el("button", {class:"open", title:row.path, onclick: () => {
     if (!dir) { SELECTED = parent(row.path); openFile(row.path); return; }
     if (where) { reveal(row.path); return; }
@@ -1262,6 +1263,7 @@ const TOOLS = {
   web_search: ["web",  a => ["Search the web for ", q(a.query)]],
   fetch_url:  ["web",  a => ["Read ", q(a.url)]],
 };
+const STOPPED = "(stopped by the person before this finished)";
 function failed(tool, r){
   if (tool === "run_bash") return !/^\(exit 0\b/.test(r);
   if (tool === "edit_file") return !r.startsWith("edited");
@@ -1278,6 +1280,7 @@ function addTool(tool, args){
   const text = t => body.append(el("pre", {}, t));
   if (tool === "run_bash") text("$ " + args.command);
   return { done(result){
+    if (result === STOPPED) { tag.replaceChildren("Stopped"); tag.className = "tag"; return; }
     const bad = failed(tool, result);
     tag.replaceChildren(); tag.className = "tag" + (bad ? " bad" : "");
     if (!bad && (tool === "edit_file" || tool === "write_file")) {
@@ -1460,7 +1463,7 @@ function send(text){
 function settle(list){
   const have = new Set(list.filter(m => m.role === "tool").map(m => m.tool_call_id));
   return list.flatMap(m => [m, ...(m.tool_calls || []).filter(c => !have.has(c.id))
-    .map(c => ({role:"tool", tool_call_id:c.id, content:"(stopped by the person before this finished)"}))]);
+    .map(c => ({role:"tool", tool_call_id:c.id, content:STOPPED}))]);
 }
 
 async function run(){
@@ -1474,6 +1477,7 @@ async function run(){
   const on = {
     text(ev){ thought?.end(); thought = null; reply ||= addReply(); reply.push(ev.delta); unsaid += ev.delta; busy("Writing"); },
     thinking(ev){ thought ||= addThinking(); thought.push(ev.delta); busy("Thinking"); },
+    preparing(ev){ closeText(); busy({write_file:"Writing a file", edit_file:"Writing an edit"}[ev.tool] || "Preparing the next step"); },
     tool_start(ev){ closeText(); card = addTool(ev.tool, ev.args); busy(ev.tool === "run_bash" ? "Running a command" : "Working on step " + ev.step); },
     tool(ev){
       closeText(); (card || addTool(ev.tool, ev.args)).done(ev.result || ""); card = null; busy("Waiting for the model");
@@ -1502,7 +1506,7 @@ async function run(){
     if (e.name === "AbortError") addNote("Stopped.");
     else if (e.status !== 401) addNote(e instanceof ApiError ? e.message : "The connection to the server was lost.", true, again());
   } finally {
-    card?.done("(stopped before this finished)");
+    card?.done(STOPPED);
     if (ended !== true) {
       // Keep what did happen, so the model knows about it next time.
       const stopped = turn.stop.signal.aborted;

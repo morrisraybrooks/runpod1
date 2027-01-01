@@ -278,7 +278,7 @@ def main():
     def fake_post(url, json=None, stream=None, timeout=None):
         sent.clear(); sent.update(json or {})
         return FakeStream()
-    m.requests.post = fake_post
+    m.requests.Session.post = lambda self, *a, **kw: fake_post(*a, **kw)
     list(real_stream([{"role": "user", "content": "x"}], thinking=False))
     check("thinking off sends enable_thinking=false",
           sent.get("chat_template_kwargs") == {"enable_thinking": False}, sent.get("chat_template_kwargs"))
