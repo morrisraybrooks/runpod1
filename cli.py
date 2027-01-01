@@ -44,13 +44,20 @@ HEADERS = {
 }
 
 
+def body_of(r):
+    """The reply as data, or as text where the server sends plain text."""
+    if "json" in r.headers.get("content-type", ""):
+        return r.json()
+    return r.content.decode("utf-8", "replace")
+
+
 def api_get(endpoint, **kwargs):
     """GET request to Qwen Coder API."""
     url = f"{QWEN_SERVER}{endpoint}"
     try:
         r = requests.get(url, headers=HEADERS, **kwargs)
         r.raise_for_status()
-        return r.json() if r.content else {}
+        return body_of(r)
     except requests.exceptions.HTTPError as e:
         if e.response.status_code == 401:
             print("Error: Authentication failed. Check your QWEN_TOKEN.", file=sys.stderr)
@@ -68,7 +75,7 @@ def api_post(endpoint, data=None, **kwargs):
     try:
         r = requests.post(url, headers=HEADERS, json=data, **kwargs)
         r.raise_for_status()
-        return r.json() if r.content else {}
+        return body_of(r)
     except requests.exceptions.HTTPError as e:
         if e.response.status_code == 401:
             print("Error: Authentication failed. Check your QWEN_TOKEN.", file=sys.stderr)
@@ -185,7 +192,7 @@ def cmd_file_list(args):
     """List files in workspace."""
     path = args.path or "."
     try:
-        result = api_get(f"/api/tree2?path={path}&depth=3")
+        result = api_get("/api/tree2", params={"path": path, "depth": 3})
         rows = result.get("rows", [])
         
         def print_tree(items, indent=0):
@@ -214,8 +221,8 @@ def cmd_file_read(args):
     """Read a file."""
     path = args.path
     try:
-        result = api_get(f"/api/file?path={path}")
-        content = result.text if hasattr(result, 'text') else str(result)
+        # edit=1 makes a missing or binary file an error instead of text
+        content = api_get("/api/file", params={"path": path, "edit": 1})
         print(f"\n=== {path} ===")
         print(content)
         print()
@@ -229,13 +236,18 @@ def cmd_file_write(args):
     content = args.content
     
     if args.file:
-        # Read from file
-        with open(args.file, 'r') as f:
-            content = f.read()
+        try:
+            content = Path(args.file).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            print(f"Error: cannot send {args.file}: {e}", file=sys.stderr)
+            sys.exit(1)
+    elif content is None:
+        print("Error: say what to write with --content or --file", file=sys.stderr)
+        sys.exit(1)
     
     try:
         data = {"path": path, "content": content}
-        result = api_post("/api/file", data=data)
+        api_post("/api/file", data=data)
         print(f"✓ Written to {path}")
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -247,18 +259,27 @@ def cmd_file_delete(args):
     recursive = getattr(args, 'recursive', False)
     
     try:
-        data = {"path": path, "recursive": recursive}
-        result = api_post("/api/delete", data=data)
+        if not recursive:
+            # The server deletes folders without asking, and only a folder
+            # can be listed.
+            listing = requests.get(f"{QWEN_SERVER}/api/tree2", headers=HEADERS,
+                                   params={"path": path, "depth": 1})
+            if listing.ok:
+                print(f"Error: {path} is a folder. Add --recursive to delete it "
+                      "and everything in it.", file=sys.stderr)
+                sys.exit(1)
+        api_post("/api/delete", data={"path": path})
         print(f"✓ Deleted {path}")
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 # ============================================================ SHELL
 
 def cmd_shell(args):
     """Run a shell command on the pod."""
-    command = args.command
+    command = args.shell_command
     
     if not command:
         print("Error: No command specified. Use --command or -c")
@@ -280,6 +301,7 @@ def cmd_shell(args):
         
         if returncode != 0:
             print(f"\n[Exit code: {returncode}]", file=sys.stderr)
+            sys.exit(returncode if 0 < returncode < 256 else 1)
         
     except Exception as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -515,7 +537,7 @@ Examples:
     
     write_parser = file_sub.add_parser('write', help='Write a file')
     write_parser.add_argument('--path', type=str, required=True, help='File path')
-    write_parser.add_argument('--content', type=str, default="", help='Content to write')
+    write_parser.add_argument('--content', type=str, help='Content to write')
     write_parser.add_argument('--file', type=str, help='Local file to upload')
     
     delete_parser = file_sub.add_parser('delete', help='Delete a file')
@@ -524,7 +546,7 @@ Examples:
     
     # Shell subcommand
     shell_parser = subparsers.add_parser('shell', help='Run shell commands')
-    shell_parser.add_argument('-c', '--command', type=str, help='Shell command to run')
+    shell_parser.add_argument('-c', '--command', dest='shell_command', type=str, help='Shell command to run')
     
     # Settings subcommand
     settings_parser = subparsers.add_parser('settings', help='Manage settings')
