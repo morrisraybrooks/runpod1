@@ -64,9 +64,11 @@ def main():
     server, os.environ["QWEN_SERVER"] = start_server(srv.app)
     cli = load("cli", "cli.py")
 
+    system = []    # the system prompt of the latest call
     seen = []      # what the model was sent on each call, minus the system prompt
 
     def model(messages, thinking=None):
+        system[:] = [messages[0]["content"]]
         seen.append([dict(m) for m in messages[1:]])
         last = messages[-1]
         said = last["content"]
@@ -201,6 +203,13 @@ def main():
     check("a single prompt still works",
           "reply to just once" in out.getvalue() and contents(seen[0]) == ["just once"],
           out.getvalue())
+
+    srv.PRIVATE = True
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli.cmd_chat(types.SimpleNamespace(prompt="hi", interactive=False, thinking=False))
+    srv.PRIVATE = False
+    check("on a local folder the model is told where it is, and not to commit unasked",
+          str(tmp / "ws") in system[0] and "Do not commit" in system[0], system[0][-600:])
 
     # ---------------- files and shell, run the way a person runs them
     ws = tmp / "ws"

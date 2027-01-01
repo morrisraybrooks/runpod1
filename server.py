@@ -2283,6 +2283,13 @@ async def chat(request: Request):
             except Exception:
                 pass
 
+    if PRIVATE:
+        sysprompt += (f"\n\nThis time the workspace is the person's own folder, {WORKSPACE}, on "
+                      "their own computer. It is not a sandbox and not a work branch: these are "
+                      "their real files. Commands already start in that folder, so use relative "
+                      "paths. Do not change anything outside it. Do not commit, switch branches "
+                      "or discard changes unless they ask.")
+
     if ADDED:
         sysprompt += ("\n\nFolders the person added from their computer, by their name in the "
                       "workspace: " + ", ".join(sorted(ADDED)) + ". These are their real "
