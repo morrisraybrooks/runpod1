@@ -1,6 +1,7 @@
 # Qwen Coder
 
-A tiny web-based AI coding tool. One page: file tree + editor + chat.
+A web-based AI coding tool in one page: files, editor, git changes,
+terminal and chat.
 The agent searches, reads and edits files and runs shell commands inside
 ONE workspace folder, powered by your llama.cpp (OpenAI-compatible)
 endpoint. Replies stream token-by-token.
@@ -26,7 +27,7 @@ slips:
   rewrites are what makes small models delete your code.
 - **No blind clobbering.** `write_file` refuses to overwrite a file the
   model has not read in that turn.
-- **Undo.** Every write is backed up first. The **↩ Undo write** button
+- **Undo.** Every write is backed up first. **Changes > Undo last write**
   rolls the last one back, and pressing it again steps further back.
   Backups live in `~/.cache/qwen-coder/backups`, deliberately OUTSIDE the
   workspace, so they can never land in your git repo.
@@ -34,9 +35,31 @@ slips:
   history gets long, old tool output is trimmed (oldest first, in matching
   pairs) instead of blowing the context window.
 - **It does not quit halfway.** 40 tool calls per turn; if it hits the cap
-  the chat shows a **▶ Continue** button that picks up where it stopped.
+  the chat shows a **Continue** button that picks up where it stopped.
 - **Useful errors.** Bad tool name, bad JSON, wrong arguments and ambiguous
   edits all come back as a message telling the model how to fix the call.
+
+## The page
+- **Chat** keeps the whole conversation, survives a reload, and keeps your
+  last 20 chats in the browser. **Stop** ends the reply and any command it
+  is running; the model still remembers what it had done.
+- **Files** searches every file and folder in the workspace by name. New file
+  and New folder have the same search, to choose where it goes.
+- **Add a folder from this computer** (under + in Files) searches the disk of
+  the machine the server runs on and adds a folder in place: the model then
+  works on the real files. The folder shows up in the workspace as a link, and
+  "Remove from this page" takes only the link away. On a pod, which can't see
+  your computer, the same menu uploads a copy instead, and any folder can be
+  downloaded as a zip.
+- **Editor** opens several files in tabs and saves with Ctrl+S. If a file
+  changed on disk since you opened it, it asks before replacing it.
+- **Changes** shows everything that differs from the last commit.
+- **Terminal** is a real shell in the workspace.
+- **Commands** runs the ready-made commands without asking the model.
+- Settings has a text size control. Drag the lines between panels to resize.
+
+The editor and terminal are loaded from cdn.jsdelivr.net. Without it, files
+open in a plain text box and the terminal is unavailable.
 
 ## Run (on the pod)
     export QWEN_TOKEN="pick-a-long-password"
@@ -57,13 +80,20 @@ Unmount with ./unmount-camper.sh
 - QWEN_PORT       default 8000
 - QWEN_MAX_STEPS  tool calls per turn, default 40
 - QWEN_CTX_CHARS  history size before trimming, default 120000
+- QWEN_FOLDERS_FILE the list of added folders, default ~/.config/qwen-coder-folders.json
 - QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
 
 ## Tests
 No model needed — the backend is stubbed:
 
+    .venv/bin/pip install httpx2
     .venv/bin/python tests/test_harness.py
     .venv/bin/python tests/test_cli.py
+
+The page is tested in a real browser against a stand-in model:
+
+    npm install && npx playwright install chromium
+    npx playwright test
 
 ## Needs
 - Start llama.cpp with --jinja so tool calls actually run.

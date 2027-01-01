@@ -2,1052 +2,1584 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
 <title>Qwen Coder</title>
-<!-- Monaco Editor -->
-<link rel="stylesheet" data-name="vs/editor/editor.main" href="https://unpkg.com/monaco-editor@latest/min/vs/editor/editor.main.css">
-<!-- xterm.js -->
-<link rel="stylesheet" href="https://unpkg.com/xterm@5/dist/xterm.css">
-<!-- Split.js -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@split.js/splitjs@1.0.0/dist/splitjs.min.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23ffb366'/%3E%3Cpath d='M12 10l-6 6 6 6M20 10l6 6-6 6' fill='none' stroke='%2314171c' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
-  :root { --bg:#14171c; --panel:#1b1f27; --card:#232834; --line:#333a47;
-          --text:#eef1f6; --muted:#9aa4b5; --accent:#ffb366; --accent2:#7fd1ae; }
+  /* Big type, strong contrast, 44px targets. Every size
+     is in rem, and the A-/A+ buttons move the root size, so all of it
+     scales together. */
+  :root {
+    --bg:#101317; --panel:#171b21; --card:#1f252d; --raise:#2a323c; --line:#37414e;
+    --text:#f1f4f8; --muted:#aeb8c6; --accent:#ffb366; --ink:#17120b;
+    --good:#7fd1ae; --bad:#ff9a94; --add:#173428; --del:#402022;
+    --mono:ui-monospace,"Cascadia Code","JetBrains Mono",Menlo,Consolas,monospace;
+    --files-w:19rem; --chat-w:42%;
+  }
   * { box-sizing:border-box; }
+  html { font-size:18px; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
-    font-family:system-ui,sans-serif; font-size:20px; }
-  #app { display:flex; height:100vh; }
-  #left { width:38%; min-width:320px; border-right:2px solid var(--line);
-    display:flex; flex-direction:column; }
-  #right { flex:1; display:flex; flex-direction:column; }
-  h2 { font-size:18px; margin:0; padding:12px 16px; color:var(--muted);
-    letter-spacing:.5px; text-transform:uppercase; border-bottom:1px solid var(--line); }
-  #tree { padding:8px 12px; overflow:auto; max-height:34%; border-bottom:2px solid var(--line); }
-  .row { padding:6px 10px; cursor:pointer; border-radius:8px; white-space:nowrap;
-    overflow:hidden; text-overflow:ellipsis; }
-  .row:hover { background:var(--card); }
-  .dir { color:var(--accent2); font-weight:600; }
-  #editorWrap { flex:1; display:flex; flex-direction:column; }
-  #filepath { padding:8px 16px; color:var(--muted); font-size:16px; }
-  textarea { flex:1; width:100%; border:0; resize:none; background:var(--panel);
-    color:var(--text); font-family:ui-monospace,Menlo,Consolas,monospace;
-    font-size:19px; line-height:1.5; padding:14px; outline:none; }
-  #chat { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
-  .msg { padding:14px 16px; border-radius:14px; max-width:92%; white-space:pre-wrap;
-    word-wrap:break-word; line-height:1.5; }
-  .user { align-self:flex-end; background:#2b3550; }
-  .bot  { align-self:flex-start; background:var(--card); }
-  .think { align-self:flex-start; background:#191d24; color:#8f9bb0; font-style:italic;
-    font-size:16px; border-left:4px solid #44506a; max-width:92%; padding:12px 14px;
-    border-radius:14px; white-space:pre-wrap; max-height:240px; overflow:auto; }
-  .think b { color:var(--accent2); font-style:normal; display:block; margin-bottom:6px; }
-  .tool { align-self:flex-start; background:#1e2630; color:var(--muted);
-    font-family:ui-monospace,monospace; font-size:15px; border-left:4px solid var(--accent); }
-  #composer { display:flex; gap:10px; padding:14px; border-top:2px solid var(--line); }
-  #input { flex:1; font-size:20px; padding:14px; border-radius:12px; border:1px solid var(--line);
-    background:var(--panel); color:var(--text); }
-  button { font-size:19px; padding:12px 22px; border:0; border-radius:12px;
-    background:var(--accent); color:#1a1a1a; font-weight:700; cursor:pointer; }
-  button.ghost { background:var(--card); color:var(--text); }
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif; line-height:1.5; }
+  body { display:flex; flex-direction:column; height:100dvh; overflow:hidden; }
+  [hidden] { display:none !important; }
+  button,input,select,textarea { font:inherit; color:inherit; }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  svg.i { width:1.25rem; height:1.25rem; flex:none; fill:none; stroke:currentColor;
+    stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+
+  button { display:inline-flex; align-items:center; justify-content:center; gap:.5rem;
+    min-height:44px; padding:.35rem .9rem; border:1px solid transparent; border-radius:.55rem;
+    background:transparent; cursor:pointer; white-space:nowrap; }
+  button:hover { background:var(--raise); }
   button:disabled { opacity:.5; cursor:default; }
-  .bar { display:flex; gap:10px; padding:10px 16px; align-items:center;
-    border-bottom:1px solid var(--line); }
-  .bar .sp { flex:1; }
-  #status { color:var(--muted); font-size:15px; padding:0 16px 10px; }
+  button.main { background:var(--accent); color:var(--ink); font-weight:650; }
+  button.main:hover { background:#ffc88f; }
+  button.edge { border-color:var(--line); background:var(--card); }
+  button.edge:hover { background:var(--raise); }
+  button.danger { background:var(--bad); color:#260a08; font-weight:650; }
+  button.icon { padding:0; width:44px; flex:none; }
+  .sp { flex:1; }
 
-  /* Which window am I in?  Morris repeatedly landed in llama.cpp's own
-     chat page on :8080 -- a bare model with no shell and no GitHub -- and
-     was told, truthfully, that it could do none of this. The two pages
-     must not be mistakable for each other. */
-  #who { display:flex; align-items:center; gap:12px; padding:12px 16px;
-    background:#10202a; border-bottom:2px solid var(--accent2); font-size:18px; }
-  #who b { color:var(--accent2); font-size:21px; }
-  #who .dot { width:12px; height:12px; border-radius:50%; background:#5a6472; }
-  #who .dot.on { background:var(--accent2); }
+  /* ---- top bar */
+  #top { display:flex; align-items:center; gap:.5rem; padding:.4rem .8rem;
+    background:var(--panel); border-bottom:1px solid var(--line); flex:none; }
+  #brand { font-weight:700; font-size:1.1rem; white-space:nowrap; }
+  #model { min-width:0; color:var(--muted); font-size:.9rem; max-width:22rem; }
+  #model span:last-child { overflow:hidden; text-overflow:ellipsis; }
+  #dot { width:.7rem; height:.7rem; border-radius:50%; flex:none; background:#697586; }
+  #dot.on { background:var(--good); }
+  #dot.off { background:var(--bad); }
+  #nav { display:flex; gap:.25rem; }
+  #nav button { color:var(--muted); }
+  #nav button[aria-pressed=true] { background:var(--raise); color:var(--text);
+    box-shadow:inset 0 -3px 0 var(--accent); }
+  #nav .count { background:var(--accent); color:var(--ink); border-radius:1rem; font-size:.75rem;
+    font-weight:700; min-width:1.35rem; padding:0 .35rem; text-align:center; }
 
-  /* Quick actions. These run server-side, NOT through the model. */
-  #acts { display:flex; flex-wrap:wrap; gap:10px; padding:12px 16px;
-    border-bottom:1px solid var(--line); }
-  #acts button { font-size:18px; padding:12px 18px; background:var(--card);
-    color:var(--text); border:1px solid var(--line); }
-  #acts button:hover { border-color:var(--accent2); color:var(--accent2); }
+  /* ---- panes */
+  #main { flex:1; min-height:0; display:flex; }
+  .pane { min-width:0; min-height:0; display:flex; flex-direction:column; }
+  #files { width:var(--files-w); min-width:170px; flex:0 1 auto; background:var(--panel); }
+  #work { flex:1 1 0; min-width:280px; }
+  #chat { flex:1; min-width:0; }
+  body.work #chat { flex:0 1 auto; width:var(--chat-w); min-width:300px; }
+  body:not(.work) #work, body:not(.work) #gutChat,
+  body:not(.files) #files, body:not(.files) #gutFiles { display:none; }
+  .gutter { flex:none; width:9px; cursor:col-resize; background:var(--bg); touch-action:none;
+    border-left:1px solid var(--line); }
+  .gutter:hover,.gutter:focus-visible { background:var(--accent); outline:none; }
+  .head { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem; padding:.3rem .6rem; flex:none;
+    border-bottom:1px solid var(--line); min-height:3.3rem; }
+  .head h2 { font-size:1rem; font-weight:650; margin:0 .3rem; white-space:nowrap; }
 
-  /* The empty state: what this window is for, in plain words. */
-  /* pasted pictures */
-  #pending { display:flex; gap:10px; flex-wrap:wrap; padding:0 14px 10px; }
-  #pending .chip { position:relative; }
-  #pending img { height:84px; border-radius:10px; border:2px solid var(--line);
-    display:block; }
-  #pending .x { position:absolute; top:-8px; right:-8px; width:26px; height:26px;
-    border-radius:50%; background:#c0504a; color:#fff; border:0; font-size:16px;
-    line-height:26px; padding:0; cursor:pointer; font-weight:700; }
-  .msg img { max-width:320px; border-radius:10px; display:block; margin-top:8px; }
+  /* ---- files */
+  #crumbs { padding:.5rem .9rem 0; color:var(--muted); font-size:.9rem; overflow-wrap:anywhere; }
+  #crumbs button { min-height:0; padding:.1rem .3rem; color:var(--accent); border-radius:.3rem; }
+  #filterWrap { padding:.6rem .7rem; }
+  .field { width:100%; min-height:44px; padding:.4rem .75rem; border-radius:.55rem;
+    border:1px solid #5d6a7a; background:var(--bg); }
+  .field::placeholder,#input::placeholder { color:var(--muted); opacity:1; }
+  #tree { flex:1; overflow:auto; padding:0 .4rem 1rem; }
+  .row { display:flex; align-items:center; border-radius:.45rem; }
+  .row:hover { background:var(--card); }
+  .row.cur { background:var(--raise); box-shadow:inset 3px 0 0 var(--accent); }
+  .row .open { flex:1; min-width:0; justify-content:flex-start; padding-right:.2rem; }
+  .row button:hover { background:transparent; }
+  .row .nm { overflow:hidden; text-overflow:ellipsis; }
+  .row .dir { font-weight:600; }
+  .row small { display:block; color:var(--muted); font-weight:400; line-height:1.2; overflow:hidden; text-overflow:ellipsis; text-align:left; }
+  .row svg { color:var(--muted); }
+  .row .tw { width:1rem; height:1rem; transition:transform .12s; }
+  .row .tw.on { transform:rotate(90deg); }
+  .row .more { color:var(--muted); }
+  .row .more:hover { background:var(--raise); color:var(--text); }
+  .none { padding:1.2rem .9rem; color:var(--muted); }
+  .none p { margin:0 0 .8rem; }
 
-  /* file manager */
-  #tree { padding:8px 10px; }
-  #crumbs { padding:8px 14px; font-size:17px; color:var(--muted);
-    border-bottom:1px solid var(--line); word-break:break-all; }
-  #crumbs a { color:var(--accent2); text-decoration:none; cursor:pointer; }
-  #filter { width:100%; font-size:17px; padding:10px 12px; border-radius:10px;
-    border:1px solid var(--line); background:var(--panel); color:var(--text); }
-  .row { display:flex; align-items:center; gap:10px; font-size:19px;
-    padding:9px 10px; }
-  .row .nm { flex:1; overflow:hidden; text-overflow:ellipsis; }
-  .row .sz { color:var(--muted); font-size:15px; }
-  .row.sel { background:var(--card); outline:2px solid var(--accent2); }
-  .row .tw { width:24px; text-align:center; color:var(--muted); flex:0 0 auto; }
-  .row .menu { width:34px; text-align:center; color:var(--muted); flex:0 0 auto;
-    border-radius:8px; font-size:22px; line-height:1; }
-  .row .menu:hover { background:var(--line); color:var(--text); }
-  #tree { max-height:46%; }
-  #empty { padding:18px 14px; color:var(--muted); font-size:18px; line-height:1.5; }
-  #rowMenu { position:fixed; z-index:50; background:var(--panel);
-    border:2px solid var(--line); border-radius:12px; padding:6px;
-    box-shadow:0 10px 30px rgba(0,0,0,.6); min-width:210px; }
-  #rowMenu button { display:block; width:100%; text-align:left; font-size:19px;
-    padding:12px 14px; border:0; border-radius:8px; background:transparent;
-    color:var(--text); cursor:pointer; }
-  #rowMenu button:hover { background:var(--card); }
-  #rowMenu button.danger { color:#ff8a8a; }
+  /* ---- editor, changes, terminal */
+  .view { flex:1; min-height:0; display:none; flex-direction:column; }
+  body[data-view=editor] #vEditor, body[data-view=changes] #vChanges,
+  body[data-view=terminal] #vTerminal { display:flex; }
+  #tabs { display:flex; overflow-x:auto; flex:1; min-width:0; gap:.2rem; }
+  .tab { display:flex; align-items:center; border-radius:.5rem; color:var(--muted); flex:none; }
+  .tab.cur { background:var(--raise); color:var(--text); }
+  .tab button:first-child { padding-right:.2rem; }
+  .tab .icon { width:36px; }
+  .tab .dirty { width:.6rem; height:.6rem; border-radius:50%; background:var(--accent); }
+  #codeBox { flex:1; min-height:0; position:relative; }
+  #monaco,#plain { position:absolute; inset:0; }
+  #plain { width:100%; height:100%; border:0; resize:none; padding:1rem; background:var(--bg);
+    font-family:var(--mono); font-size:.95rem; tab-size:4; white-space:pre; }
+  .foot { display:flex; align-items:center; gap:.5rem; padding:.45rem .7rem; flex:none;
+    border-top:1px solid var(--line); background:var(--panel); }
+  #curPath { color:var(--muted); font-size:.9rem; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; min-width:0; }
+  #changeList { flex:1; overflow:auto; padding:.8rem; }
+  #changeList h3 { font-size:1rem; margin:.4rem .2rem .7rem; }
+  #changeList h3 span { color:var(--muted); font-weight:400; }
+  #xterm { flex:1; min-height:0; background:#0c0f12; overflow:hidden; }
+  #xterm .xterm-viewport { background:#0c0f12 !important; }
+  #xterm .xterm { padding:.5rem .3rem .3rem .6rem; height:100%; }   /* here, because the fit addon subtracts it */
+  #termState { color:var(--muted); font-size:.9rem; }
 
-  #guide { padding:18px; line-height:1.6; color:var(--text); }
-  #guide h3 { font-size:22px; margin:0 0 10px; color:var(--accent2); }
-  #guide p  { margin:0 0 14px; font-size:19px; }
-  #guide code { background:var(--card); padding:3px 8px; border-radius:6px;
-    font-size:18px; }
-  #guide ul { margin:0 0 14px; padding-left:24px; font-size:19px; }
-  #guide li { margin-bottom:8px; }
-  .tabBtn { padding:8px 14px; font-size:16px; border-radius:8px; }
-  .tabBtn.active { background:var(--card); border-color:var(--accent2); color:var(--accent2); }
-  .tabPanel { display:none; }
-  .tabPanel.active { display:block; }
-  /* Terminal */
-  #terminal { display:flex; flex-direction:column; height:100%; }
-  #terminalBar { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel); }
-  #xtermContainer { flex:1; background:#1e1e1e; min-height:400px; height:100%; }
-  /* Settings */
-  #settingsPanel { padding:16px; }
-  #settingsPanel h3 { margin:0 0 16px; color:var(--accent2); font-size:22px; }
-  .settingRow { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
-  .settingRow label { color:var(--muted); font-size:17px; min-width:120px; }
-  .settingRow input, .settingRow select { flex:1; font-size:17px; padding:10px 12px;
-    border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); }
-  #saveSettings { margin-top:16px; padding:12px 24px; }
-  .cmd-output { color:var(--muted); font-size:15px; white-space:pre-wrap; font-family:ui-monospace,monospace; }
-  .cmd-error { color:#ff8a8a; }
-  .cmd-success { color:#7fd1ae; }
+  /* ---- chat */
+  #log { flex:1; min-height:0; overflow:auto; padding:1.1rem 1rem; position:relative; }
+  #log > * { max-width:54rem; margin-left:auto; margin-right:auto; }
+  #log > .me { width:fit-content; max-width:min(88%,46rem); margin:1.3rem max(0px, calc((100% - 54rem)/2)) 1.3rem auto;
+    padding:.65rem 1rem; background:#2c3a50; border-radius:1rem 1rem .25rem 1rem;
+    white-space:pre-wrap; overflow-wrap:anywhere; }
+  .me img { display:block; max-width:min(20rem,100%); border-radius:.6rem; margin-top:.5rem; }
+  .me small { display:block; color:#c4d0e0; }
+  .ai { margin-top:.9rem; margin-bottom:.9rem; overflow-wrap:anywhere; }
+  .ai > :first-child { margin-top:0; } .ai > :last-child { margin-bottom:0; }
+  .ai p,.ai ul,.ai ol { margin:.7rem 0; } .ai li { margin:.25rem 0; }
+  .ai h3,.ai h4,.ai h5 { margin:1.3rem 0 .5rem; line-height:1.3; }
+  .ai h3 { font-size:1.25rem; } .ai h4 { font-size:1.1rem; } .ai h5 { font-size:1rem; }
+  .ai a { color:var(--accent); }
+  .ai blockquote { margin:.7rem 0; padding-left:1rem; border-left:3px solid var(--line); color:var(--muted); }
+  .ai :not(pre) > code { font-family:var(--mono); font-size:.9em; background:var(--raise);
+    padding:.1em .35em; border-radius:.3em; }
+  .ai table { border-collapse:collapse; display:block; overflow-x:auto; }
+  .ai th,.ai td { border:1px solid var(--line); padding:.35rem .7rem; text-align:left; }
+  .ai hr { border:0; border-top:1px solid var(--line); }
+  .code { margin:.8rem 0; border:1px solid var(--line); border-radius:.65rem; overflow:hidden; background:#0c0f12; }
+  .code header { display:flex; align-items:center; padding-left:.9rem; background:var(--card);
+    color:var(--muted); font-size:.85rem; }
+  pre { margin:0; font-family:var(--mono); font-size:.9rem; line-height:1.55; tab-size:4; }
+  .code pre { padding:.8rem .9rem; overflow-x:auto; }
+
+  details.step { margin-top:.5rem; margin-bottom:.5rem; border:1px solid var(--line);
+    border-radius:.65rem; background:var(--panel); overflow:hidden; }
+  .step summary { display:flex; align-items:center; gap:.6rem; min-height:44px; padding:.4rem .9rem;
+    cursor:pointer; list-style:none; }
+  .step summary::-webkit-details-marker { display:none; }
+  .step summary:hover { background:var(--card); }
+  .step summary:focus-visible { outline-offset:-3px; }
+  .step summary svg { color:var(--muted); }
+  .step .what { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .step .what code { font-family:var(--mono); font-size:.9em; color:var(--muted); }
+  .step .tag { margin-left:auto; font-size:.85rem; color:var(--muted); flex:none; }
+  .step .tag.bad { color:var(--bad); } .step .tag.add { color:var(--good); }
+  .step .body { border-top:1px solid var(--line); background:#0c0f12; max-height:26rem; overflow:auto; }
+  .step .body pre { padding:.7rem .9rem; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .step .acts { border-top:1px solid var(--line); padding:.3rem; }
+  .think .body { background:transparent; color:var(--muted); max-height:14rem; }
+  .think .body pre { font-family:inherit; }
+  .diff { min-width:100%; width:max-content; padding:.5rem 0 !important; white-space:pre !important; }
+  .diff span { display:block; padding:0 .9rem; min-height:1.55em; }
+  .diff .a { background:var(--add); color:#c5f2dc; } .diff .d { background:var(--del); color:#ffd3d0; }
+  .diff .h { color:var(--muted); background:var(--card); margin:.3rem 0; }
+  .note { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin-top:.8rem; margin-bottom:.8rem;
+    padding:.6rem 1rem; border-radius:.65rem; background:var(--card); border:1px solid var(--line);
+    overflow-wrap:anywhere; }
+  .note.bad { border-color:var(--bad); }
+  .note span { flex:1 1 14rem; }
+
+  #hello { padding-top:min(12vh,6rem); }
+  #hello h1 { font-size:1.9rem; line-height:1.2; margin:0 0 .5rem; letter-spacing:-.015em; text-wrap:balance; }
+  #hello p { color:var(--muted); margin:0 0 1.4rem; max-width:36rem; }
+  #starts { display:grid; gap:.5rem; max-width:36rem; }
+  #starts button { justify-content:flex-start; text-align:left; white-space:normal; padding:.7rem 1rem; }
+  #starts svg { color:var(--accent); }
+
+  #toEnd { position:absolute; left:50%; transform:translateX(-50%); bottom:.6rem;
+    background:var(--raise); border-color:var(--line); box-shadow:0 4px 14px #0009; }
+  #logWrap { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; }
+  #busy { display:flex; align-items:center; gap:.6rem; color:var(--muted); font-size:.95rem;
+    padding:.2rem 1.2rem .4rem; max-width:56rem; width:100%; margin:0 auto; }
+  .spin { width:1rem; height:1rem; border-radius:50%; border:2.5px solid var(--line);
+    border-top-color:var(--accent); animation:spin .9s linear infinite; flex:none; }
+  @keyframes spin { to { transform:rotate(1turn); } }
+  #composer { flex:none; margin:0 auto .8rem; width:calc(100% - 1.6rem); max-width:56rem;
+    background:var(--card); border:1px solid #5d6a7a; border-radius:1rem; }
+  #composer:focus-within { border-color:var(--accent); }
+  #input { display:block; width:100%; border:0; outline:0; resize:none; background:transparent;
+    padding:.8rem 1rem .3rem; max-height:40vh; line-height:1.5; }
+  #tools { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem; padding:.35rem; }
+  #tools button { padding:.3rem .7rem; }
+  #tools button.icon { padding:0; }
+  #tools [aria-pressed] { color:var(--muted); }
+  #tools [aria-pressed=true] { background:var(--raise); color:var(--text); box-shadow:inset 0 0 0 1px var(--accent); }
+  #send,#stop { margin-left:auto; }
+  #useFile { max-width:calc(100% - 1rem); margin:.4rem .4rem 0; padding:.2rem .7rem; font-size:.9rem; min-height:38px; color:var(--muted); }
+  #useFile[aria-pressed=true] { background:var(--raise); color:var(--text); }
+  #useFile[aria-pressed=false] span { text-decoration:line-through; }
+  #useFile span { overflow:hidden; text-overflow:ellipsis; }
+  #pending { display:flex; flex-wrap:wrap; gap:.7rem; padding:.8rem 1rem 0; }
+  #pending:empty { display:none; }
+  #pending div { position:relative; }
+  #pending img { height:5rem; border-radius:.5rem; display:block; }
+  #pending button { position:absolute; top:-.6rem; right:-.6rem; min-height:0; width:2rem; height:2rem;
+    padding:0; border-radius:50%; background:var(--bad); color:#260a08; }
+
+  /* ---- menus, dialogs, login */
+  #menu { position:fixed; z-index:50; background:var(--card); border:1px solid var(--line);
+    border-radius:.7rem; padding:.35rem; box-shadow:0 12px 34px #000a; min-width:14rem;
+    max-width:min(26rem,calc(100vw - 20px)); max-height:70vh; overflow:auto; }
+  #menu button { display:flex; width:100%; justify-content:flex-start; text-align:left; white-space:normal; }
+  #menu button.red { color:var(--bad); }
+  #menu small { display:block; color:var(--muted); }
+  dialog { border:1px solid var(--line); border-radius:1rem; background:var(--panel); color:var(--text);
+    padding:1.4rem; width:min(36rem,calc(100vw - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; }
+  dialog::backdrop { background:#000a; }
+  dialog h2 { margin:0 0 .6rem; font-size:1.25rem; }
+  dialog p { margin:0 0 1rem; color:var(--muted); overflow-wrap:anywhere; white-space:pre-line; }
+  dialog .btns { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.6rem; margin-top:1.3rem; }
+  #settings .btns { position:sticky; bottom:-1.4rem; margin:0 -1.4rem -1.4rem; padding:.9rem 1.4rem;
+    background:var(--panel); border-top:1px solid var(--line); }
+  #settings .hint:last-of-type { margin-bottom:0; }
+  dialog label { display:block; margin:1rem 0 .3rem; font-weight:600; }
+  dialog .hint { margin:.3rem 0 0; font-size:.9rem; }
+  #newAt { margin:0 0 .4rem; } #newAt strong { color:var(--text); } #newTop { color:var(--accent); }
+  #newList,#addList { max-height:15rem; overflow:auto; margin-top:.4rem; }
+  #newList button,#addList button { display:flex; width:100%; justify-content:flex-start; text-align:left; }
+  #newList small,#addList small { display:block; color:var(--muted); line-height:1.2; } #newList svg,#addList svg { color:var(--muted); }
+  #newList p,#addList p { margin:.6rem 0; }
+  #addList small { overflow-wrap:anywhere; white-space:normal; } #addList .cur { background:var(--raise); box-shadow:inset 3px 0 0 var(--accent); }
+  #addWarn { margin:1rem 0 0; color:var(--text); } #addErr { color:var(--bad); margin:.6rem 0 0; } #addWait { margin:.5rem 0 0; }
+  #setMsg { min-height:1.5em; margin:1rem 0 0; color:var(--text); }
+  #login { position:fixed; inset:0; z-index:90; background:var(--bg); display:flex; align-items:center;
+    justify-content:center; padding:1rem; }
+  #login form { width:min(24rem,100%); }
+  #login h1 { margin:0 0 .3rem; font-size:1.8rem; }
+  #login label { display:block; color:var(--muted); margin-bottom:.8rem; }
+  #login .main { width:100%; margin-top:.8rem; }
+  #loginErr { color:var(--bad); min-height:1.6em; margin:.6rem 0 0; }
+  #toast { position:fixed; z-index:80; left:50%; transform:translateX(-50%); bottom:6.5rem;
+    background:var(--text); color:#14171c; padding:.55rem 1.1rem; border-radius:.6rem; font-weight:550;
+    max-width:calc(100vw - 2rem); overflow-wrap:anywhere; opacity:0; pointer-events:none; transition:opacity .15s; }
+  #toast.on { opacity:1; }
+  #drop { position:fixed; inset:.6rem; z-index:70; border:3px dashed var(--accent); border-radius:1rem;
+    background:#101317e6; display:flex; align-items:center; justify-content:center; font-size:1.4rem; pointer-events:none; }
+
+  @media (max-width:1180px) { #nav button span:not(.count) { display:none; } #nav button { width:48px; padding:0; } }
+
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; } .spin { animation-duration:3s; } }
 </style>
 </head>
-<body>
-<div id="login" style="position:fixed;inset:0;background:#14171c;z-index:999;display:none;align-items:center;justify-content:center;flex-direction:column;gap:18px;">
-  <div style="font-size:30px;color:var(--accent);font-weight:800;">Qwen Coder</div>
-  <div style="color:var(--muted);font-size:20px;">Enter your login token</div>
-  <input id="loginToken" type="password" placeholder="token"
-    style="font-size:22px;padding:14px 18px;width:320px;border-radius:12px;border:1px solid #333a47;background:#1b1f27;color:#eef1f6;"
-    onkeydown="if(event.key==='Enter')doLogin();">
-  <button onclick="doLogin()" style="font-size:20px;padding:12px 26px;border:0;border-radius:12px;background:var(--accent);color:#1a1a1a;font-weight:700;cursor:pointer;">Log in</button>
-  <div id="loginErr" style="color:#ff8a8a;min-height:22px;font-size:17px;"></div>
+<body class="files" data-view="chat">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></symbol>
+  <symbol id="i-diff" viewBox="0 0 24 24"><path d="M12 4v10M7 9h10M7 19h10"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M13 18h6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.2"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-3.5L4 9M4 4v5h5M4 13a8 8 0 0 0 14.5 3.5L20 15M20 20v-5h-5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-pic" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M4 16l4.5-4.5 4 4 2.5-2.5 5 5"/><circle cx="15.5" cy="9" r="1"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></symbol>
+  <symbol id="i-think" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M8.5 14.5A6 6 0 1 1 15.500 14.500C14.700 15.200 14.500 15.500 14.500 16h-5c0-.5-.2-.8-1-1.500z"/></symbol>
+  <symbol id="i-find" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/></symbol>
+  <symbol id="i-web" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c5 5 5 12 0 17M12 3.500c-5 5-5 12 0 17"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a5.500 5.500 0 0 1 0 11H9"/></symbol>
+</defs></svg>
+
+<div id="login" hidden>
+  <form id="loginForm">
+    <h1>Qwen Coder</h1>
+    <label for="loginToken">Enter the login token for this pod.</label>
+    <input class="field" id="loginToken" type="password" autocomplete="current-password">
+    <button class="main" type="submit">Log in</button>
+    <p id="loginErr" role="alert"></p>
+  </form>
 </div>
-<div id="app">
-  <div id="left">
-    <div class="bar">
-      <strong style="color:var(--accent)">Qwen Coder</strong>
-      <span class="sp"></span>
-      <button class="ghost" onclick="newThing('file')" title="Make a new file">+ File</button>
-      <button class="ghost" onclick="newThing('dir')" title="Make a new folder">+ Folder</button>
-      <button class="ghost" onclick="document.getElementById('upPick').click()" title="Upload a file from this device">↑ Upload</button>
-      <button class="ghost" onclick="refreshTree()" title="Reload the file list">↻</button>
-      <input type="file" id="upPick" multiple style="display:none"
-             onchange="uploadFiles(this.files); this.value='';">
+
+<header id="top">
+  <span id="brand">Qwen Coder</span>
+  <button id="model" title="Model status. Opens Settings."><span id="dot"></span><span id="modelName">Checking the model…</span></button>
+  <span class="sp"></span>
+  <nav id="nav" aria-label="Panels">
+    <button data-nav="files" title="Files"><svg class="i"><use href="#i-folder"/></svg><span>Files</span></button>
+    <button data-nav="editor" title="Editor"><svg class="i"><use href="#i-code"/></svg><span>Editor</span></button>
+    <button data-nav="changes" title="Changes"><svg class="i"><use href="#i-diff"/></svg><span>Changes</span><span class="count" id="changeCount" hidden></span></button>
+    <button data-nav="terminal" title="Terminal"><svg class="i"><use href="#i-term"/></svg><span>Terminal</span></button>
+  </nav>
+  <button class="icon" id="settingsBtn" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
+</header>
+
+<main id="main">
+  <section class="pane" id="files" aria-label="Files">
+    <div class="head">
+      <h2>Files</h2><span class="sp"></span>
+      <button class="icon" id="addBtn" title="New file, folder or upload" aria-label="New file, folder or upload"><svg class="i"><use href="#i-plus"/></svg></button>
+      <button class="icon" id="treeSync" title="Reload the list" aria-label="Reload the file list"><svg class="i"><use href="#i-sync"/></svg></button>
+      <input type="file" id="upPick" multiple hidden>
+      <input type="file" id="dirPick" webkitdirectory hidden>
     </div>
-    <div id="crumbs"></div>
-    <div style="padding:8px 12px;"><input id="filter" placeholder="Filter all files…"
-      oninput="renderTree()"></div>
+    <div id="crumbs" hidden></div>
+    <div id="filterWrap"><input class="field" id="filter" type="search" placeholder="Search files and folders" aria-label="Search files and folders by name"></div>
     <div id="tree"></div>
-    <div id="editorWrap">
-      <div id="filepath">No file open</div>
-      <div id="monacoEditor" style="flex:1; min-height:300px;"></div>
-      <div class="bar">
-        <button class="ghost" onclick="showDiff()">🔀 Git diff</button>
-        <button class="ghost" onclick="undoLast()">↩ Undo write</button>
-        <span class="sp"></span>
-        <button onclick="saveFile()">💾 Save file</button></div>
-      <script>
-// Initialize Monaco Editor
-require.config({ paths: { vs: 'https://unpkg.com/monaco-editor@latest/min/vs' } });
-require(['vs/editor/editor.main'], function() {
-    window.monacoEditor = monaco.editor.create(document.getElementById('monacoEditor'), {
-        value: '',
-        language: 'javascript',
-        theme: 'vs-dark',
-        automaticLayout: true,
-        minimap: { enabled: false },
-        fontSize: 17,
-        lineHeight: 24,
-        padding: { top: 14, bottom: 14 },
-        scrollBeyondLastLine: false,
-        wordWrap: 'on',
-        lineNumbers: 'on',
-        roundedSelection: true,
-        scrollbar: { vertical: 'auto', horizontal: 'auto' },
-        find: { addExtraSpaceOnTop: false },
-        glyphMargin: false,
-        folding: true,
-        lineDecorationsWidth: 10
-    });
-});
-      </script>
-    </div>
-  </div>
-  <div id="right">
-    <div id="who">
-      <span class="dot" id="whoDot"></span>
-      <span><b>Tool window</b> &nbsp;shell &middot; files &middot; GitHub</span>
-      <span style="flex:1"></span>
-      <span id="whoModel" style="color:var(--muted);font-size:16px;"></span>
-      <span style="margin-left:16px;">
-        <button class="ghost tabBtn active" data-tab="chat" onclick="switchTab(event, 'chat')">Chat</button>
-        <button class="ghost tabBtn" data-tab="terminal" onclick="switchTab(event, 'terminal')">Terminal</button>
-        <button class="ghost tabBtn" data-tab="settings" onclick="switchTab(event, 'settings')">Settings</button>
-      </span>
-    </div>
-    <div id="acts"></div>
-    <div id="chat" class="tabPanel active"><div id="guide">
-      <h3>This window can actually do things</h3>
-      <p>It runs commands on the pod, edits the files on the left, and
-         reaches GitHub. The other link on the Runpod Monitor card is the
-         bare model &mdash; it has none of that, and will tell you so.</p>
-      <h3>Start here</h3>
-      <ul>
-        <li>Press <b>Get the repo</b> above to pull your work repo down.</li>
-        <li>Then <b>What changed</b> and <b>Push to GitHub</b> do what they say.</li>
-        <li>Those buttons run real commands directly &mdash; they do not ask
-            the model, so they cannot be ignored or misread.</li>
-      </ul>
-      <h3>Or just ask</h3>
-      <p>Type below in plain words, for example
-         <code>read repo/README.md and tell me what this project does</code>.
-         Keep a request to one thing at a time; long chained instructions
-         confuse a small model.</p>
-    </div></div>
-    <div id="terminal" class="tabPanel" style="display:flex; flex-direction:column; height:100%;">
-      <div id="terminalBar" style="display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--line); background:var(--panel);">
-        <button onclick="if(xterm) xterm.reset()" class="ghost" title="Clear terminal">🗑</button>
-        <span style="flex:1"></span>
-        <span id="terminalStatus" style="color:var(--muted);font-size:15px;"></span>
-      </div>
-      <div id="xtermContainer" style="flex:1; background:#1e1e1e; min-height:400px;"></div>
-      <script>
-// Initialize xterm.js
-const xterm = new Terminal({
-    cursorBlink: true,
-    fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
-    fontSize: 16,
-    theme: {
-        background: '#1e1e1e',
-        foreground: '#cccccc',
-        cursor: '#ffffff',
-        cursorAccent: '#ffb366',
-    },
-    scrollback: 10000,
-});
-const fitAddon = new FitAddon.FitAddon();
-xterm.loadAddon(fitAddon);
-xterm.open(document.getElementById('xtermContainer'));
-fitAddon.fit();
+  </section>
+  <div class="gutter" id="gutFiles" role="separator" aria-orientation="vertical" aria-label="Resize the file list" tabindex="0"></div>
 
-// Connect to WebSocket for terminal I/O
-function connectTerminal() {
-    // Close existing connection if any
-    if (window.terminalSocket) {
-        window.terminalSocket.close();
-    }
-    
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = protocol + '//' + window.location.host + '/api/terminal_ws' + (TOKEN ? '?token=' + TOKEN : '');
-    const socket = new WebSocket(wsUrl);
-    
-    socket.onopen = () => {
-        xterm.write('\r\n*** Terminal connected ***\r\n');
-        document.getElementById('terminalStatus').textContent = 'Connected';
-    };
-    
-    socket.onclose = () => {
-        xterm.write('\r\n*** Terminal disconnected ***\r\n');
-        document.getElementById('terminalStatus').textContent = 'Disconnected';
-    };
-    
-    socket.onerror = (e) => {
-        xterm.write('\r\n*** Terminal error: ' + e.message + ' ***\r\n');
-        document.getElementById('terminalStatus').textContent = 'Error';
-    };
-    
-    socket.onmessage = (event) => {
-        xterm.write(event.data);
-    };
-    
-    xterm.onData((data) => {
-        socket.send(data);
-    });
-    
-    window.terminalSocket = socket;
-}
+  <section class="pane" id="work" aria-label="Workbench">
+    <div class="view" id="vEditor">
+      <div class="head"><div id="tabs"></div></div>
+      <div id="codeBox">
+        <div id="monaco" hidden></div>
+        <textarea id="plain" spellcheck="false" aria-label="File contents" hidden></textarea>
+        <div class="none" id="noFile"><p>No file is open. Pick one from Files.</p></div>
+      </div>
+      <div class="foot">
+        <span id="curPath"></span><span class="sp"></span>
+        <button class="main" id="saveBtn" disabled title="Ctrl+S">Save</button>
+      </div>
+    </div>
+    <div class="view" id="vChanges">
+      <div class="head"><h2>Changes</h2><span class="sp"></span>
+        <button id="undoBtn" title="Put back the last file that was written or deleted"><svg class="i"><use href="#i-undo"/></svg>Undo last write</button>
+        <button class="icon" id="changeSync" title="Reload changes" aria-label="Reload changes"><svg class="i"><use href="#i-sync"/></svg></button>
+      </div>
+      <div id="changeList"></div>
+    </div>
+    <div class="view" id="vTerminal">
+      <div class="head"><h2>Terminal</h2><span id="termState" role="status"></span><span class="sp"></span>
+        <button id="termClear">Clear</button><button id="termAgain" class="edge" hidden>Reconnect</button></div>
+      <div id="xterm"></div>
+    </div>
+  </section>
+  <div class="gutter" id="gutChat" role="separator" aria-orientation="vertical" aria-label="Resize the chat" tabindex="0"></div>
 
-// Connect terminal when tab is shown
-window.addEventListener('DOMContentLoaded', () => {
-  const terminalTab = document.querySelector('.tabBtn[data-tab="terminal"]');
-  if (terminalTab) {
-    terminalTab.addEventListener('click', () => {
-      setTimeout(() => {
-        connectTerminal();
-        if (fitAddon) fitAddon.fit();
-      }, 100);
-    });
-  }
-  
-  // Resize terminal when window resizes
-  window.addEventListener('resize', () => {
-    if (xterm && fitAddon) {
-      fitAddon.fit();
-    }
-  });
-});
-      </script>
+  <section class="pane" id="chat" aria-label="Chat">
+    <div class="head"><h2>Chat</h2><span class="sp"></span>
+      <button id="pastBtn"><svg class="i"><use href="#i-clock"/></svg>Past chats</button>
+      <button id="newChat"><svg class="i"><use href="#i-plus"/></svg>New chat</button>
     </div>
-    <div id="settingsPanel" class="tabPanel">
-      <h3>Settings</h3>
-      <p style="color:var(--muted);margin:0 0 20px;font-size:16px;">Change model, workspace, and token without editing environment variables. Settings take effect immediately.</p>
-      <div class="settingRow">
-        <label for="setBackend">Backend URL:</label>
-        <input id="setBackend" placeholder="e.g., http://localhost:8080/v1">
-      </div>
-      <div class="settingRow">
-        <label for="setModel">Model:</label>
-        <input id="setModel" placeholder="Current model from server">
-      </div>
-      <div class="settingRow">
-        <label for="setWorkspace">Workspace:</label>
-        <input id="setWorkspace" placeholder="/opt/qwen-coder/workspace">
-      </div>
-      <div class="settingRow">
-        <label for="setToken">New Token:</label>
-        <input id="setToken" type="password" placeholder="Leave blank to keep current">
-      </div>
-      <div class="settingRow">
-        <label for="setPort">Port:</label>
-        <input id="setPort" type="number" placeholder="8000">
-      </div>
-      <div class="settingRow">
-        <label for="setMaxSteps">Max Steps:</label>
-        <input id="setMaxSteps" type="number" placeholder="40">
-      </div>
-      <div class="settingRow">
-        <label for="setCtxChars">Context Chars:</label>
-        <input id="setCtxChars" type="number" placeholder="120000">
-      </div>
-      <div class="settingRow">
-        <label for="setThinking">Thinking Mode:</label>
-        <select id="setThinking">
-          <option value="on">Enabled</option>
-          <option value="off">Disabled</option>
-        </select>
-      </div>
-      <div id="settingsStatus" style="margin-top:16px;color:var(--muted);font-size:16px;min-height:24px;"></div>
-      <div style="display:flex;gap:10px;margin-top:16px;">
-        <button id="saveSettings" onclick="saveSettings()">Save Settings</button>
-        <button id="loadSettings" onclick="loadSettings()" class="ghost">Reload</button>
-        <button onclick="testBackend()" class="ghost">Test Backend</button>
-      </div>
+    <div id="logWrap">
+      <div id="log" tabindex="0" aria-label="Conversation"></div>
+      <button id="toEnd" hidden><svg class="i"><use href="#i-down"/></svg>Latest</button>
     </div>
-    <div id="status"></div>
-    <div id="pending"></div>
+    <div id="busy" hidden><span class="spin"></span><span id="busyWhat" role="status"></span><span id="busyTime" aria-hidden="true"></span></div>
     <div id="composer">
-      <input id="input" placeholder="Ask the agent to build or change something…"
-             onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send();}">
-      <label id="thinkToggle" title="Let the model reason before answering. Much slower."
-        style="display:flex;align-items:center;gap:8px;font-size:17px;color:var(--muted);white-space:nowrap;cursor:pointer;">
-        <input type="checkbox" id="thinkBox" style="width:22px;height:22px;cursor:pointer;"> 🧠 Think
-      </label>
-      <button id="contBtn" class="ghost" style="display:none" onclick="continueRun()">▶ Continue</button>
-      <button class="ghost" onclick="document.getElementById('imgPick').click()"
-              title="Add a picture (or just paste one with Ctrl+V)">🖼 Image</button>
-      <input type="file" id="imgPick" accept="image/*" multiple style="display:none"
-             onchange="addFiles(this.files); this.value='';">
-      <button id="sendBtn" onclick="send()">Send</button>
+      <div id="pending"></div>
+      <button id="useFile" aria-pressed="true" hidden title="Tell the model which file you have open"><svg class="i"><use href="#i-file"/></svg><span></span></button>
+      <textarea id="input" rows="1" aria-label="Message" placeholder="Ask for a change, a fix or an explanation"></textarea>
+      <div id="tools">
+        <button class="icon" id="picBtn" title="Add a picture. You can also paste or drop one." aria-label="Add a picture"><svg class="i"><use href="#i-pic"/></svg></button>
+        <input type="file" id="imgPick" accept="image/*" multiple hidden>
+        <button id="cmdBtn" title="Run a ready-made command yourself, without the model"><svg class="i"><use href="#i-bolt"/></svg><span class="lbl">Commands</span></button>
+        <button id="thinkBtn" aria-pressed="false" title="Let the model reason before it answers. Much slower."><svg class="i"><use href="#i-think"/></svg><span class="lbl">Think first</span></button>
+        <button class="main" id="send"><svg class="i"><use href="#i-up"/></svg>Send</button>
+        <button class="danger" id="stop" hidden><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+      </div>
     </div>
-  </div>
-</div>
+  </section>
+</main>
+
+<dialog id="ask"><form method="dialog">
+  <h2 id="askTitle"></h2><p id="askBody"></p>
+  <input class="field" id="askInput" autocomplete="off" spellcheck="false" aria-labelledby="askTitle">
+  <div class="btns"><button class="edge" type="button" id="askNo">Cancel</button><button id="askYes" type="submit"></button></div>
+</form></dialog>
+
+<dialog id="create" aria-labelledby="newTitle"><form id="newForm">
+  <h2 id="newTitle"></h2>
+  <label for="newName">Name</label>
+  <input class="field" id="newName" autocomplete="off" spellcheck="false">
+  <label for="newFind">Where it goes</label>
+  <p id="newAt">In <strong id="newWhere"></strong> <button type="button" id="newTop">Use the top folder</button></p>
+  <input class="field" id="newFind" type="search" autocomplete="off" spellcheck="false" placeholder="Search files and folders">
+  <div id="newList"></div>
+  <div class="btns"><button type="button" class="edge" id="newNo">Cancel</button><button class="main">Create</button></div>
+</form></dialog>
+
+<dialog id="addDlg" aria-labelledby="addTitle"><form id="addForm">
+  <h2 id="addTitle">Add a folder from this computer</h2>
+  <label for="addFind">Search files and folders</label>
+  <input class="field" id="addFind" type="search" autocomplete="off" spellcheck="false" placeholder="A name, or a path like ~/Documents/">
+  <p class="hint">Pick a file to add the folder it is in.</p>
+  <p id="addWait" role="status" hidden>Searching…</p>
+  <div id="addList"></div>
+  <p id="addWarn" hidden>Add <strong id="addPick"></strong>? The model will be able to read, change and run everything in it.</p>
+  <p id="addErr" role="alert"></p>
+  <div class="btns"><button type="button" class="edge" id="addNo">Cancel</button><button class="main" id="addYes">Add folder</button></div>
+</form></dialog>
+
+<dialog id="settings" aria-labelledby="setTitle"><form id="setForm">
+  <h2 id="setTitle">Settings</h2>
+  <label id="sizeLbl">Text size</label>
+  <div role="group" aria-labelledby="sizeLbl"><button type="button" class="edge" id="smaller" aria-label="Smaller text">A−</button>
+    <button type="button" class="edge" id="bigger" aria-label="Bigger text">A+</button></div>
+  <label for="setBackend">Model address</label>
+  <input class="field" id="setBackend" spellcheck="false" placeholder="http://localhost:8080/v1">
+  <label for="setModel">Model name</label>
+  <input class="field" id="setModel" spellcheck="false">
+  <p class="hint">Leave it empty to use whatever the address is serving.</p>
+  <label for="setWorkspace">Workspace folder</label>
+  <input class="field" id="setWorkspace" spellcheck="false">
+  <label for="setSteps">Most tool steps in one turn</label>
+  <input class="field" id="setSteps" type="number" min="1">
+  <label for="setChars">Conversation kept, in characters</label>
+  <input class="field" id="setChars" type="number" min="4000" step="1000">
+  <p class="hint">Older tool output is trimmed past this size.</p>
+  <label for="setThink">Think first, by default</label>
+  <select class="field" id="setThink"><option value="off">Off</option><option value="on">On</option></select>
+  <p class="hint">These last until the server restarts, except the model address, which is kept.</p>
+  <p id="setMsg" role="status"></p>
+  <div class="btns"><button type="button" class="edge" id="setTest">Test the model</button><span class="sp"></span>
+    <button type="button" class="edge" id="setNo">Close</button><button class="main" id="setYes">Save</button></div>
+</form></dialog>
+
+<div id="toast" role="status"></div>
+<div id="drop" hidden>Drop pictures to add them to your message</div>
+
 <script>
-// The token, and why you usually never see the login.
-//
-// localStorage is per ORIGIN, and every pod gets a brand-new hostname, so
-// a remembered token never carries to the next pod: it looked like the
-// page asked for a login every single time. The Runpod Monitor's link now
-// carries the token in the URL FRAGMENT (#t=...), which browsers never
-// send to any server. We take it, keep it, and immediately strip it from
-// the address bar so it does not sit in the visible URL.
+"use strict";
+const $ = id => document.getElementById(id);
+
+// Build an element. Text always goes in as text, never as HTML: file names,
+// command output and model replies are all written by someone else.
+function el(tag, props, ...kids){
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k in n) n[k] = v;
+    else n.setAttribute(k, v);
+  }
+  n.append(...kids.filter(x => x !== null && x !== undefined && x !== false));
+  return n;
+}
+function icon(name, cls){
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("class", "i " + (cls || "")); s.setAttribute("aria-hidden", "true");
+  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  u.setAttribute("href", "#i-" + name); s.append(u);
+  return s;
+}
+const store = {
+  get(k, d){ try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+};
+const base = p => p.split("/").pop();
+const parent = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : ".";
+
+// ---- the login token ---------------------------------------------------
+// localStorage is per ORIGIN, and every pod gets a brand-new hostname, so a
+// remembered token never carries to the next pod. The Runpod Monitor's link
+// carries it in the URL FRAGMENT (#t=...), which browsers never send to any
+// server. We take it, keep it, and strip it from the address bar.
 let TOKEN = localStorage.getItem("qc_token") || "";
 (function takeTokenFromLink(){
   const m = location.hash.match(/[#&]t=([^&]+)/);
   if (!m) return;
   try { TOKEN = decodeURIComponent(m[1]); } catch (e) { TOKEN = m[1]; }
   localStorage.setItem("qc_token", TOKEN);
-  // window.history, NOT history: this script declares `let history` for
-  // the chat log further down, and a let shadows the global for the WHOLE
-  // scope. Touching it up here hit the temporal dead zone, threw, and took
-  // the rest of the script with it -- so the buttons never drew and the
-  // token stayed in the address bar.
   window.history.replaceState(null, "", location.pathname + location.search);
 })();
+
+class ApiError extends Error { constructor(status, msg){ super(msg); this.status = status; } }
+
+// Every request goes through here, so a failure always has words to show.
+async function api(path, opts = {}){
+  const o = { headers: { "x-token": TOKEN }, ...opts };
+  if (opts.json !== undefined) {
+    o.method = "POST"; o.body = JSON.stringify(opts.json);
+    o.headers["content-type"] = "application/json";
+  }
+  let r;
+  try { r = await fetch(path, o); }
+  catch (e) {
+    if (e.name === "AbortError") throw e;
+    throw new ApiError(0, "Can't reach the server. Is the pod still running?");
+  }
+  if (r.status === 401) { showLogin("That token didn't work."); throw new ApiError(401, "Please log in again."); }
+  if (!r.ok) {
+    let msg = "";
+    try { const j = await r.json(); msg = j.detail || j.message || ""; } catch (e) {}
+    throw new ApiError(r.status, typeof msg === "string" && msg ? msg : "The server answered with error " + r.status + ".");
+  }
+  return r;
+}
+const getJSON = async (p, o) => (await api(p, o)).json();
+
 function showLogin(msg){
-  document.getElementById("loginErr").textContent = msg || "";
-  document.getElementById("login").style.display = "flex";
-  const i = document.getElementById("loginToken"); i.value = ""; i.focus();
+  $("loginErr").textContent = TOKEN ? (msg || "") : "";
+  $("login").hidden = false; $("loginToken").focus();
 }
-function doLogin(){
-  const v = document.getElementById("loginToken").value.trim();
-  if(!v) return;
-  TOKEN = v; localStorage.setItem("qc_token", TOKEN);
-  document.getElementById("login").style.display = "none";
+$("loginForm").onsubmit = async e => {
+  e.preventDefault();
+  const v = $("loginToken").value.trim();
+  if (!v) return;
+  TOKEN = v;
+  try { await api("/api/config"); }
+  catch (err) { $("loginErr").textContent = err.status === 401 ? "That token didn't work." : err.message; return; }
+  localStorage.setItem("qc_token", TOKEN);
+  $("loginToken").value = ""; $("login").hidden = true;
   init();
+};
+
+// ---- small shared pieces -----------------------------------------------
+let toastTimer;
+function toast(msg){
+  $("toast").textContent = msg; $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("on"), Math.max(3500, msg.length * 70));
 }
-let history = [];      // OpenAI-format messages (no system)
-let curFile = null;
+const oops = e => { if (e.name !== "AbortError" && e.status !== 401) toast(e.message || String(e)); };
 
-const H = () => ({ "x-token": TOKEN, "content-type": "application/json" });
-
-// ---- quick actions ---------------------------------------------------
-// The page asks for the LIST of actions and sends back only a name. It
-// never sends a command, so these buttons cannot become a second shell.
-async function loadActions(){
-  try {
-    const r = await fetch("/api/actions", {headers:H()});
-    if (!r.ok) return;
-    const data = await r.json();
-    const bar = document.getElementById("acts");
-    bar.innerHTML = "";
-    for (const a of data.actions) {
-      const b = document.createElement("button");
-      b.textContent = a.label;
-      b.title = a.hint;
-      b.onclick = () => runAction(a.id, a.label, b);
-      bar.appendChild(b);
-    }
-  } catch (e) { /* a pod still booting: the bar just stays empty */ }
+// Resolves to the typed text (or true), or null when cancelled.
+function ask({title, body = "", input, ok, danger}){
+  return new Promise(done => {
+    const d = $("ask");
+    $("askTitle").textContent = title; $("askBody").textContent = body; $("askBody").hidden = !body;
+    $("askInput").hidden = input === undefined; $("askInput").value = input || "";
+    $("askYes").textContent = ok; $("askYes").className = danger ? "danger" : "main";
+    let answer = null;
+    d.querySelector("form").onsubmit = () => { answer = input === undefined ? true : $("askInput").value.trim() || null; };
+    $("askNo").onclick = () => d.close();
+    d.onclose = () => done(answer);
+    d.showModal();
+    if (input !== undefined) {
+      const i = $("askInput"); i.focus();
+      const dot = input.lastIndexOf(".");            // select the name, not the extension
+      i.setSelectionRange(input.lastIndexOf("/") + 1, dot > input.lastIndexOf("/") + 1 ? dot : input.length);
+    } else $(danger ? "askNo" : "askYes").focus();
+  });
 }
 
-async function runAction(id, label, btn){
-  const g = document.getElementById("guide");
-  if (g) g.remove();
-  bubble(label + "…", "user");
-  if (btn) { btn.disabled = true; }
-  try {
-    const r = await fetch("/api/run", {method:"POST", headers:H(),
-      body: JSON.stringify({action:id})});
-    const data = await r.json();
-    bubble(data.output || "(no output)", "tool");
-    if (id === "get-repo") refreshTree();
-  } catch (e) {
-    bubble("That did not run: " + e, "tool");
-  } finally {
-    if (btn) btn.disabled = false;
+let menuFrom = null;
+function closeMenu(){ const m = $("menu"); if (m) { m.remove(); menuFrom?.setAttribute("aria-expanded", "false"); } }
+function openMenu(anchor, items){
+  const again = $("menu") && menuFrom === anchor;
+  closeMenu(); if (again) return;
+  menuFrom = anchor; anchor.setAttribute("aria-expanded", "true");
+  const box = el("div", {id:"menu", role:"menu"});
+  for (const it of items)
+    box.append(el("button", {role:"menuitem", class: it.red ? "red" : "",
+      onclick: () => { closeMenu(); anchor.focus(); it.run(); }},
+      it.icon && icon(it.icon), el("span", {}, it.label, it.hint && el("small", {}, it.hint))));
+  document.body.append(box);
+  const r = anchor.getBoundingClientRect();
+  box.style.left = Math.max(10, Math.min(r.left, innerWidth - box.offsetWidth - 10)) + "px";
+  const below = r.bottom + 4, fits = below + box.offsetHeight < innerHeight - 10;
+  box.style.top = Math.max(10, fits ? below : r.top - box.offsetHeight - 4) + "px";
+  box.firstChild?.focus();
+}
+document.addEventListener("pointerdown", e => { if (!e.target.closest("#menu") && e.target.closest("button") !== menuFrom) closeMenu(); });
+document.addEventListener("keydown", e => {
+  const m = $("menu"); if (!m) return;
+  const list = [...m.children], at = list.indexOf(document.activeElement);
+  if (e.key === "Escape") { closeMenu(); menuFrom.focus(); }
+  else if (e.key === "ArrowDown") list[(at + 1) % list.length].focus();
+  else if (e.key === "ArrowUp") list[(at - 1 + list.length) % list.length].focus();
+  else if (e.key === "Tab") { closeMenu(); return; }
+  else return;
+  e.preventDefault();
+});
+
+async function copy(text, btn){
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {          // no clipboard API on plain http://
+    const t = el("textarea", {value:text}); document.body.append(t); t.select();
+    document.execCommand("copy"); t.remove();
+  }
+  btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy", 1500);
+}
+
+function loadScript(src){
+  return new Promise((ok, no) => document.head.append(el("script", {src, onload:ok, onerror:() => no(new Error("could not load " + src))})));
+}
+
+// ---- layout --------------------------------------------------------------
+// view: what fills the workbench. "chat" means the workbench is closed.
+let VIEW = "chat";
+function show(view){
+  VIEW = view;
+  document.body.dataset.view = view;
+  document.body.classList.toggle("work", ["editor","changes","terminal"].includes(view));
+  drawNav();
+  if (view === "editor") layoutEditor();
+  if (view === "changes") loadChanges();
+  if (view === "terminal") openTerminal();
+}
+function drawNav(){
+  const b = document.body;
+  for (const n of document.querySelectorAll("[data-nav]")) {
+    const k = n.dataset.nav;
+    n.setAttribute("aria-pressed", k === "files" ? b.classList.contains("files") : k === VIEW);
   }
 }
+for (const n of document.querySelectorAll("[data-nav]")) n.onclick = () => {
+  const k = n.dataset.nav;
+  if (k === "files") { store.set("qc_files", document.body.classList.toggle("files")); drawNav(); }
+  else show(VIEW === k ? "chat" : k);
+};
+if (store.get("qc_files", true) === false) document.body.classList.remove("files");
 
-async function showWho(){
-  try {
-    const r = await fetch("/api/config", {headers:H()});
-    if (!r.ok) return;
-    const c = await r.json();
-    document.getElementById("whoModel").textContent = c.model || "";
-    document.getElementById("whoDot").classList.add("on");
-  } catch (e) {}
+function gutter(id, name, widthAt){
+  const g = $(id), key = "qc_" + name;
+  const set = px => { const v = Math.round(px) + "px"; document.documentElement.style.setProperty("--" + name, v); store.set(key, v); };
+  const old = store.get(key); if (old) document.documentElement.style.setProperty("--" + name, old);
+  g.onpointerdown = e => {
+    g.setPointerCapture(e.pointerId); e.preventDefault();
+    g.onpointermove = ev => set(widthAt(ev.clientX));
+    g.onpointerup = g.onpointercancel = () => g.onpointermove = null;
+  };
+  g.onkeydown = e => {
+    const d = {ArrowLeft:-32, ArrowRight:32}[e.key]; if (!d) return;
+    e.preventDefault(); set(widthAt(g.getBoundingClientRect().left + d));
+  };
+}
+gutter("gutFiles", "files-w", x => Math.max(200, Math.min(x, innerWidth * .45)));
+gutter("gutChat", "chat-w", x => Math.max(320, Math.min(innerWidth - x, innerWidth * .75)));
+
+let SIZE = store.get("qc_size", 18);
+function setSize(px){
+  SIZE = Math.max(14, Math.min(28, px)); store.set("qc_size", SIZE);
+  document.documentElement.style.fontSize = SIZE + "px";
+  editor?.updateOptions({fontSize: SIZE * .92, lineHeight: SIZE * 1.45});
+  if (term) { term.options.fontSize = Math.round(SIZE * .88); fitTerminal(); }
+  growInput();
 }
 
-// ---- the file browser ------------------------------------------------
-// Keeps the last listing so the filter box can re-draw without going back
-// to the pod for every keystroke.
-let CWD = ".";
-let ENTRIES = [];          // nested rows from /api/tree2
-let OPEN = new Set();      // folder paths the person has expanded
-let SELECTED = ".";        // where "+ File" / "+ Folder" / Upload land
+// ---- files -----------------------------------------------------------------
+let CWD = ".", ENTRIES = [], SELECTED = ".";
+const OPEN = new Set();
 
 async function refreshTree(path){
-  if (path !== undefined) CWD = path;
-  const r = await fetch("/api/tree2?depth=4&path="+encodeURIComponent(CWD), {headers:H()});
-  if (r.status===401) { badToken(); return; }
-  if (!r.ok) { ENTRIES = []; renderTree(); return; }
-  ENTRIES = (await r.json()).rows || [];
-  renderCrumbs();
-  renderTree();
-}
-
-function renderCrumbs(){
-  const box = document.getElementById("crumbs");
-  box.innerHTML = "";
-  const hop = (label, target) => {
-    const a = document.createElement("a");
-    a.textContent = label; a.onclick = () => { SELECTED = target; refreshTree(target); };
-    box.appendChild(a);
-  };
-  hop("workspace", ".");
-  if (CWD !== ".") {
-    let acc = "";
-    for (const part of CWD.split("/")) {
-      acc = acc ? acc + "/" + part : part;
-      box.appendChild(document.createTextNode(" / "));
-      hop(part, acc);
-    }
+  if (path !== undefined) { CWD = path; SELECTED = path; }
+  try { ENTRIES = (await getJSON("/api/tree2?depth=4&path=" + encodeURIComponent(CWD))).rows || []; }
+  catch (e) {
+    if (CWD !== "." && e.status === 400) return refreshTree(".");    // that folder is gone
+    oops(e); return;
   }
-}
-
-// 1234 -> "1.2 KB". Raw byte counts are noise when you are looking for
-// the big file or the empty one.
-function humanSize(n){
-  if (n === null || n === undefined) return "";
-  if (n < 1024) return n + " B";
-  const u = ["KB","MB","GB"];
-  let v = n / 1024, i = 0;
-  while (v >= 1024 && i < u.length-1) { v /= 1024; i++; }
-  return (v < 10 ? v.toFixed(1) : Math.round(v)) + " " + u[i];
-}
-
-function parent(path){
-  const i = path.lastIndexOf("/");
-  return i < 0 ? "." : path.slice(0, i);
-}
-
-// A filter searches the WHOLE tree, not the folder you happen to be in.
-// Looking for a file you cannot find is the main reason to type here.
-function matches(row, q){
-  if (!q) return true;
-  if (row.name.toLowerCase().includes(q)) return true;
-  return (row.children || []).some(c => matches(c, q));
+  renderTree(); drawStarts();
+  if (FOUND) findFiles();          // names may have changed under the search
 }
 
 function renderTree(){
-  const q = (document.getElementById("filter").value || "").toLowerCase();
-  const tree = document.getElementById("tree");
-  tree.innerHTML = "";
+  const tree = $("tree"), top = tree.scrollTop;
+  if (FOUND) { drawFound(); return; }
+  tree.replaceChildren();
+  const box = $("crumbs"); box.replaceChildren(); box.hidden = CWD === ".";
+  const hop = (label, to) => box.append(el("button", {onclick: () => refreshTree(to)}, label));
+  hop("workspace", ".");
+  if (CWD !== ".") CWD.split("/").forEach((part, i, all) => { box.append(" / "); hop(part, all.slice(0, i + 1).join("/")); });
 
-  if (CWD !== ".") addRow({name:"..", path:parent(CWD), type:"up"}, 0, q);
-
-  const shown = ENTRIES.filter(r => matches(r, q));
-  shown.forEach(r => walk(r, 0, q));
-
-  if (!shown.length) {
-    const d = document.createElement("div");
-    d.id = "empty";
-    d.innerHTML = ENTRIES.length
-      ? "Nothing here matches \u201c" + q + "\u201d."
-      : "Nothing here yet.<br><br>Press <b>Get the repo</b> on the right, "
-        + "or <b>+ File</b> above to start one.";
-    tree.appendChild(d);
-  }
-}
-
-function walk(row, level, q){
-  addRow(row, level, q);
-  const open = OPEN.has(row.path) || (q && row.type === "dir");
-  if (row.type === "dir" && open) {
-    (row.children || []).filter(c => matches(c, q))
-                        .forEach(c => walk(c, level + 1, q));
-  }
-}
-
-function addRow(row, level, q){
-  const d = document.createElement("div");
-  d.className = "row " + (row.type === "dir" ? "dir" : "");
-  if (row.path === SELECTED && row.type === "dir") d.classList.add("sel");
-  d.style.paddingLeft = (10 + level * 22) + "px";
-
-  const tw = document.createElement("span");
-  tw.className = "tw";
-  tw.textContent = row.type === "dir" ? (OPEN.has(row.path) ? "\u25be" : "\u25b8")
-                 : row.type === "up"  ? "" : "";
-  d.appendChild(tw);
-
-  const i = document.createElement("span");
-  i.textContent = row.type === "dir" ? "\ud83d\udcc1"
-                : row.type === "up"  ? "\u2b06" : "\ud83d\udcc4";
-  d.appendChild(i);
-
-  const n = document.createElement("span");
-  n.className = "nm"; n.textContent = row.name; n.title = row.path || row.name;
-  d.appendChild(n);
-
-  const z = document.createElement("span");
-  z.className = "sz"; z.textContent = humanSize(row.size);
-  d.appendChild(z);
-
-  if (row.type !== "up") {
-    const mb = document.createElement("span");
-    mb.className = "menu"; mb.textContent = "\u22ef";
-    mb.title = "More for " + row.name;
-    mb.onclick = (ev) => { ev.stopPropagation(); openRowMenu(ev, row); };
-    d.appendChild(mb);
-  }
-
-  d.onclick = () => {
-    if (row.type === "up") { SELECTED = row.path; refreshTree(row.path); return; }
-    if (row.type === "dir") {
-      SELECTED = row.path;
-      if (OPEN.has(row.path)) OPEN.delete(row.path); else OPEN.add(row.path);
-      renderTree();
-      return;
+  const walk = (rows, level) => {
+    for (const r of rows) {
+      if (r.name === ".git") continue;
+      addRow(r, level, OPEN.has(r.path));
+      if (r.type === "dir" && OPEN.has(r.path)) {
+        if (r.children) walk(r.children, level + 1);
+        else loadChildren(r);
+      }
     }
-    SELECTED = parent(row.path);
-    openFile(row.path);
   };
-  document.getElementById("tree").appendChild(d);
+  walk(ENTRIES, 0);
+  if (!tree.children.length)
+    tree.append(el("div", {class:"none"}, el("p", {}, "This folder is empty. Use + to add a file, or run Get the repo from Commands.")));
+  tree.scrollTop = top;
 }
 
-// ---- the per-row menu -------------------------------------------------
-function closeRowMenu(){
-  const old = document.getElementById("rowMenu");
-  if (old) old.remove();
-}
-document.addEventListener("click", closeRowMenu);
-
-function openRowMenu(ev, row){
-  closeRowMenu();
-  const box = document.createElement("div");
-  box.id = "rowMenu";
-  const add = (label, fn, danger) => {
-    const b = document.createElement("button");
-    b.textContent = label;
-    if (danger) b.className = "danger";
-    b.onclick = (e) => { e.stopPropagation(); closeRowMenu(); fn(); };
-    box.appendChild(b);
+// ---- search: the whole workspace, files and folders, by name
+let FOUND = null;                // search results, or null when not searching
+function searcher(input, show, url = "/api/find?q="){  // asks the server once typing pauses
+  let wait, n = 0;
+  return () => {
+    clearTimeout(wait);
+    const q = input.value.trim(), mine = ++n;
+    if (!q) { show(null); return; }
+    wait = setTimeout(async () => {
+      try { const rows = (await getJSON(url + encodeURIComponent(q))).rows; if (mine === n) show(rows); }
+      catch (e) { oops(e); }
+    }, 150);
   };
-  add("\u270f\ufe0f  Rename\u2026", () => renameRow(row));
-  add("\u29c9  Duplicate",           () => fileOp("/api/duplicate", {path: row.path}));
-  if (row.type === "file")
-    add("\u2b07\ufe0f  Download",    () => downloadRow(row));
-  add("\ud83d\uddd1\ufe0f  Delete\u2026", () => deleteRow(row), true);
-  document.body.appendChild(box);
-  const r = ev.target.getBoundingClientRect();
-  box.style.left = Math.min(r.left, window.innerWidth - 230) + "px";
-  box.style.top  = Math.min(r.bottom + 4, window.innerHeight - box.offsetHeight - 10) + "px";
+}
+function drawFound(){
+  const tree = $("tree"), top = tree.scrollTop;
+  $("crumbs").hidden = true; tree.replaceChildren();
+  for (const r of FOUND) addRow(r, 0, false, parent(r.path));
+  if (!FOUND.length) tree.append(el("div", {class:"none"}, el("p", {}, "No file or folder has that in its name.")));
+  tree.scrollTop = top;
+}
+// Leave the search and show this folder where it lives in the tree.
+async function reveal(path){
+  $("filter").value = ""; findFiles();
+  if (path === ".") { SELECTED = "."; renderTree(); return; }
+  const parts = path.split("/");
+  parts.forEach((_, i) => OPEN.add(parts.slice(0, i + 1).join("/")));
+  await refreshTree(".");           // it may be newer than the list
+  SELECTED = path; renderTree();
+  for (let i = 0; i < 20; i++) {       // deep folders load as they open
+    const b = [...document.querySelectorAll("#tree .open")].find(x => x.title === path);
+    if (b) { b.scrollIntoView({block:"center"}); b.focus(); return; }
+    await new Promise(r => setTimeout(r, 100));
+  }
 }
 
-// ---- the operations ---------------------------------------------------
+async function loadChildren(row){
+  if (row.loading) return;
+  row.loading = true;
+  try { row.children = (await getJSON("/api/tree2?depth=1&path=" + encodeURIComponent(row.path))).rows; }
+  catch (e) { row.children = []; oops(e); }
+  renderTree();
+}
+
+function addRow(row, level, open, where){
+  const dir = row.type === "dir";
+  const line = el("div", {class: "row" + ((dir ? row.path === SELECTED : row.path === CUR) ? " cur" : "")});
+  const b = el("button", {class:"open", title:row.path, onclick: () => {
+    if (!dir) { SELECTED = parent(row.path); openFile(row.path); return; }
+    if (where) { reveal(row.path); return; }
+    SELECTED = row.path;
+    OPEN.has(row.path) ? OPEN.delete(row.path) : OPEN.add(row.path);
+    renderTree();
+    [...document.querySelectorAll("#tree .open")].find(x => x.title === row.path)?.focus();
+  }}, where ? null : dir ? icon("right", "tw" + (open ? " on" : "")) : el("span", {class:"tw"}), icon(dir ? "folder" : "file"),
+      el("span", {class: "nm" + (dir ? " dir" : "")}, row.name, where && where !== "." ? el("small", {}, where) : row.added && el("small", {}, row.added)));
+  if (dir && !where) b.setAttribute("aria-expanded", !!open);
+  b.style.paddingLeft = (.3 + level * 1.1) + "rem";
+  line.append(b, el("button", {class:"icon more", title:"More", "aria-label":"More for " + row.name,
+    onclick: e => openMenu(e.currentTarget, rowMenu(row))}, icon("more")));
+  $("tree").append(line);
+}
+
+function rowMenu(row){
+  const dir = row.type === "dir";
+  if (row.added) return [
+    {label:"New file here", icon:"file", run: () => { SELECTED = row.path; newThing("file"); }},
+    {label:"New folder here", icon:"folder", run: () => { SELECTED = row.path; newThing("dir"); }},
+    {label:"Show only this folder", icon:"right", run: () => refreshTree(row.path)},
+    {label:"Remove from this page", hint:"The folder stays on your computer.", icon:"x", run: () => removeFolder(row)},
+  ];
+  return [
+    dir && {label:"New file here", icon:"file", run: () => { SELECTED = row.path; newThing("file"); }},
+    dir && {label:"New folder here", icon:"folder", run: () => { SELECTED = row.path; newThing("dir"); }},
+    dir && {label:"Show only this folder", icon:"right", run: () => refreshTree(row.path)},
+    {label:"Rename or move", icon:"pen", run: () => renameRow(row)},
+    {label:"Duplicate", icon:"plus", run: () => fileOp("/api/duplicate", {path:row.path})},
+    {label: dir ? "Download as a zip" : "Download", icon:"down", run: () => downloadRow(row)},
+    {label:"Delete", icon:"x", red:true, run: () => deleteRow(row)},
+  ].filter(Boolean);
+}
+
 async function fileOp(url, body){
-  const r = await fetch(url, {method:"POST", headers:H(), body: JSON.stringify(body)});
-  if (r.status === 401) { badToken(); return false; }
-  let msg = "";
-  try { const j = await r.json(); msg = j.message || j.detail || ""; } catch(e) {}
-  if (!r.ok) { alert("That did not work:\n\n" + (msg || r.status)); return false; }
-  setStatus(msg);
-  await refreshTree();
+  try { const j = await getJSON(url, {json:body}); toast(cap(j.message)); }
+  catch (e) { oops(e); return false; }
+  await refreshTree(); countChanges();
   return true;
 }
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
 
-// New things land in the folder you last touched, not always the top.
+// Name it, and search for the folder it should go in.
 function newThing(kind){
-  const where = SELECTED === "." ? "workspace" : SELECTED;
-  const name = prompt("Name of the new " + (kind === "dir" ? "folder" : "file")
-                      + "\n\nIt goes in: " + where);
-  if (!name) return;
-  const path = SELECTED === "." ? name : SELECTED + "/" + name;
-  if (kind === "dir") { OPEN.add(SELECTED); fileOp("/api/mkdir", {path}); }
-  else fileOp("/api/newfile", {path}).then(ok => { if (ok) openFile(path); });
+  const d = $("create"), name = $("newName"), find = $("newFind");
+  let into = SELECTED;
+  const say = () => { $("newWhere").textContent = into === "." ? "the workspace" : into; $("newTop").hidden = into === "."; };
+  const list = searcher(find, rows => $("newList").replaceChildren(...(!rows ? [] : rows.length ? rows.slice(0, 50).map(r =>
+    el("button", {type:"button", title:r.path, onclick: () => {
+      into = r.type === "dir" ? r.path : parent(r.path);      // beside a file, inside a folder
+      find.value = ""; list(); say(); name.focus();
+    }}, icon(r.type === "dir" ? "folder" : "file"), el("span", {}, r.name, el("small", {}, parent(r.path) === "." ? "In the workspace" : parent(r.path)))))
+    : [el("p", {}, "No file or folder has that in its name.")])));
+  $("newTitle").textContent = kind === "dir" ? "New folder" : "New file";
+  name.value = find.value = ""; list(); say();
+  find.oninput = list;
+  // Enter in the search box takes the first match rather than creating.
+  find.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("newList").querySelector("button")?.click(); } };
+  $("newTop").onclick = () => { into = "."; say(); };
+  $("newNo").onclick = () => d.close();
+  $("newForm").onsubmit = async e => {
+    e.preventDefault();
+    const n = name.value.trim(); if (!n) { name.focus(); return; }
+    const path = into === "." ? n : into + "/" + n;
+    if (!await fileOp(kind === "dir" ? "/api/mkdir" : "/api/newfile", {path})) return;
+    d.close();
+    if (kind === "dir") reveal(path); else { await reveal(parent(path)); openFile(path); }
+  };
+  d.showModal(); name.focus();
 }
-
-function renameRow(row){
-  const to = prompt("New name or path for:\n\n" + row.path, row.path);
+const under = path => [...FILES.keys()].filter(p => p === path || p.startsWith(path + "/"));
+async function renameRow(row){
+  if (under(row.path).some(p => dirty(FILES.get(p)))) { toast("Save your edits to " + row.name + " first."); return; }
+  const to = await ask({title:"Rename or move", body:"Change the name, or the whole path to move it.", input:row.path, ok:"Rename"});
   if (!to || to === row.path) return;
-  fileOp("/api/rename", {path: row.path, to});
+  if (!await fileOp("/api/rename", {path:row.path, to})) return;
+  const had = under(row.path), cur = CUR; had.forEach(dropTab);
+  if (had.includes(cur)) openFile(to + cur.slice(row.path.length));
 }
-
-function deleteRow(row){
-  const what = row.type === "dir"
-    ? "the folder \u201c" + row.name + "\u201d and everything inside it"
-    : "\u201c" + row.name + "\u201d";
-  if (!confirm("Delete " + what + "?\n\n" + row.path
-               + "\n\nA copy is kept, so Undo write can bring it back.")) return;
-  fileOp("/api/delete", {path: row.path});
+async function deleteRow(row){
+  if (await ask({title:"Delete " + row.name + "?", danger:true, ok:"Delete",
+      body: (row.type === "dir" ? "The folder and everything inside it will go." : row.path) + "\nUndo last write, under Changes, can bring files back."})
+      && await fileOp("/api/delete", {path:row.path})) under(row.path).forEach(dropTab);
 }
-
-function downloadRow(row){
-  // the token lives in a header, so fetch it and hand the browser a blob
-  fetch("/api/download?path=" + encodeURIComponent(row.path), {headers:H()})
-    .then(r => r.ok ? r.blob() : Promise.reject(r.status))
-    .then(b => {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(b); a.download = row.name;
-      a.click(); URL.revokeObjectURL(a.href);
-    })
-    .catch(e => alert("Could not download that file: " + e));
+async function downloadRow(row){
+  try {        // the token lives in a header, so fetch it and hand over a blob
+    const a = el("a", {href: URL.createObjectURL(await (await api("/api/download?path=" + encodeURIComponent(row.path))).blob()), download: row.type === "dir" ? row.name + ".zip" : row.name});
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { oops(e); }
 }
-
 async function uploadFiles(files){
+  let n = 0;
   for (const f of files) {
-    const where = SELECTED === "." ? "." : SELECTED;
-    const r = await fetch("/api/upload?path=" + encodeURIComponent(where)
-                          + "&name=" + encodeURIComponent(f.name),
-                          {method:"POST", headers:H(), body:f});
-    if (r.status === 401) { badToken(); return; }
-    if (!r.ok) { alert("Upload failed for " + f.name); return; }
-    setStatus("Uploaded " + f.name);
+    try { await api("/api/upload?path=" + encodeURIComponent(SELECTED) + "&name=" + encodeURIComponent(f.name), {method:"POST", body:f}); n++; }
+    catch (e) { oops(e); break; }
   }
+  if (n) toast("Uploaded " + n + (n === 1 ? " file" : " files"));
   refreshTree();
 }
+// ---- a folder from the person's own computer
+// When the server runs on that computer it can search the disk, and the
+// folder is used where it is. A pod can't see it, so there the browser's own
+// folder picker is used and a copy is sent.
+let ON_POD = location.hostname.endsWith(".runpod.net");
+async function removeFolder(row){
+  if (under(row.path).some(p => dirty(FILES.get(p)))) { toast("Save your edits in " + row.name + " first."); return; }
+  if (await fileOp("/api/folders/remove", {name:row.path})) { under(row.path).forEach(dropTab); if (SELECTED.startsWith(row.path)) SELECTED = "."; }
+}
+function addFolder(){
+  const d = $("addDlg"), find = $("addFind"), list = $("addList");
+  let pick = null;
+  const choose = path => {
+    pick = path; $("addYes").disabled = !path; $("addWarn").hidden = !path; $("addPick").textContent = path || "";
+  };
+  const search = searcher(find, rows => {
+    $("addWait").hidden = true;
+    list.replaceChildren(...(!rows ? [] : rows.length ? rows.map(r => el("button", {type:"button", title:r.path, onclick: e => {
+      for (const b of list.children) b.classList.remove("cur");
+      e.currentTarget.classList.add("cur");
+      choose(r.type === "dir" ? r.path : parent(r.path) || "/");
+    }}, icon(r.type === "dir" ? "folder" : "file"), el("span", {}, r.name, el("small", {}, r.path))))
+      : [el("p", {}, "Nothing on this computer has that in its name.")]));
+  }, "/api/computer?q=");
+  find.value = ""; list.replaceChildren(); choose(null); $("addErr").textContent = ""; $("addWait").hidden = true;
+  find.oninput = () => { choose(null); $("addWait").hidden = !find.value.trim(); search(); };
+  find.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); list.querySelector("button")?.click(); } };
+  $("addNo").onclick = () => d.close();
+  $("addForm").onsubmit = async e => {
+    e.preventDefault(); if (!pick) return;
+    try {
+      const {name} = await getJSON("/api/folders/add", {json:{path:pick}});
+      d.close(); toast("Added " + name); reveal(name); countChanges();
+    } catch (err) { $("addErr").textContent = err.message; }
+  };
+  d.showModal(); find.focus();
+  api("/api/computer?q=" + encodeURIComponent("warm up")).catch(() => {});   // read the disk while they type
+}
+const SKIP = /(^|\/)(\.git|node_modules|__pycache__|\.venv|venv|dist|build|\.mypy_cache|\.pytest_cache)\//;
+async function sendFolder(files){
+  const keep = files.filter(f => !SKIP.test(f.webkitRelativePath)), mb = keep.reduce((t, f) => t + f.size, 0) / 1e6;
+  if (!keep.length) { toast("There is nothing to upload in that folder."); return; }
+  const name = keep[0].webkitRelativePath.split("/")[0];
+  if (!await ask({title:"Upload " + name + "?", ok:"Upload", body:keep.length + (keep.length === 1 ? " file, " : " files, ") + (mb < 1 ? "under 1" : Math.round(mb)) +
+      " MB. This is a copy: changes made here don't reach your computer until you download the folder or push it to GitHub." +
+      (ENTRIES.some(r => r.name === name) ? "\nFiles with the same names in " + name + " here will be replaced." : "")})) return;
+  let done = 0, bad = null; const todo = keep.slice();
+  const worker = async () => {
+    for (let f; !bad && (f = todo.shift());) {
+      try { await api("/api/upload?path=" + encodeURIComponent(parent(f.webkitRelativePath)) + "&name=" + encodeURIComponent(f.name), {method:"POST", body:f}); }
+      catch (e) { bad = e; return; }
+      if (++done % 10 === 0) toast("Uploading " + name + ": " + done + " of " + keep.length);
+    }
+  };
+  await Promise.all([1, 2, 3, 4].map(worker));
+  await reveal(name); countChanges();
+  toast(bad ? "Upload stopped after " + done + " of " + keep.length + " files. " + bad.message : "Uploaded " + name);
+}
+$("dirPick").onchange = e => { sendFolder([...e.target.files]); e.target.value = ""; };
 
+const findFiles = searcher($("filter"), rows => { FOUND = rows; renderTree(); });
+$("filter").oninput = findFiles;
+$("treeSync").onclick = () => refreshTree();
+$("upPick").onchange = e => { uploadFiles([...e.target.files]); e.target.value = ""; };
+$("addBtn").onclick = e => openMenu(e.currentTarget, [
+  {label:"New file", icon:"file", run: () => newThing("file")},
+  {label:"New folder", icon:"folder", run: () => newThing("dir")},
+  ON_POD ? {label:"Upload a folder", hint:"Copies it from your computer to this pod.", icon:"up", run: () => $("dirPick").click()}
+         : {label:"Add a folder from this computer", hint:"Search for it, and work on the real files.", icon:"find", run: addFolder},
+  {label:"Upload files", icon:"up", run: () => $("upPick").click()},
+]);
+
+// ---- editor ------------------------------------------------------------------
+// Monaco comes from a CDN. If that is blocked, a plain text box does the job:
+// being able to open and save a file must not depend on it.
+const CDN = "https://cdn.jsdelivr.net/npm/";
+const MONACO = CDN + "monaco-editor@0.52.2/min/";
+const FILES = new Map();         // path -> {path, text, saved, stamp, model, state}
+let CUR = null, editor = null, monacoReady = null;
+const dirty = f => f && f.text !== f.saved;
+
+function loadMonaco(){
+  return monacoReady ||= (async () => {
+    window.MonacoEnvironment = { getWorkerUrl: () => URL.createObjectURL(new Blob([
+      "self.MonacoEnvironment={baseUrl:'" + MONACO + "'};importScripts('" + MONACO + "vs/base/worker/workerMain.js');"],
+      {type:"text/javascript"})) };
+    await loadScript(MONACO + "vs/loader.js");
+    window.require.config({paths:{vs: MONACO + "vs"}});
+    await new Promise((ok, no) => window.require(["vs/editor/editor.main"], ok, no));
+    // One file at a time has no project behind it, so "cannot find module"
+    // would be on every import.
+    for (const d of [monaco.languages.typescript.javascriptDefaults, monaco.languages.typescript.typescriptDefaults])
+      d.setDiagnosticsOptions({noSemanticValidation:true});
+    monaco.editor.defineTheme("qc", {base:"vs-dark", inherit:true, rules:[], colors:{
+      "editor.background":"#101317", "editorLineNumber.foreground":"#7d8898", "editorLineNumber.activeForeground":"#f1f4f8"}});
+    $("monaco").hidden = false;
+    editor = monaco.editor.create($("monaco"), {model:null, theme:"qc", automaticLayout:true, minimap:{enabled:false},
+      fontSize:SIZE * .92, lineHeight:SIZE * 1.45, scrollBeyondLastLine:false, padding:{top:12,bottom:12},
+      fontFamily:getComputedStyle(document.documentElement).getPropertyValue("--mono")});
+    $("monaco").hidden = true;
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, saveFile);
+    return true;
+  })().catch(() => { toast("The full editor couldn't load, so files open in a plain one."); return false; });
+}
+
+async function readFile(path){
+  const r = await api("/api/file?edit=1&path=" + encodeURIComponent(path));
+  return {text: await r.text(), stamp: r.headers.get("x-file-stamp")};
+}
 async function openFile(path){
-  const r = await fetch("/api/file?path="+encodeURIComponent(path), {headers:H()});
-  document.getElementById("editor").value = await r.text();
-  document.getElementById("filepath").textContent = path;
-  curFile = path;
+  if (!FILES.has(path)) {
+    let got;
+    try { got = await readFile(path); } catch (e) { oops(e); return; }
+    if (!FILES.has(path)) FILES.set(path, {path, text:got.text, saved:got.text, stamp:got.stamp});
+  }
+  if (VIEW !== "editor") show("editor");
+  await activate(path);
+}
+async function activate(path){
+  if (editor && FILES.has(CUR)) FILES.get(CUR).state = editor.saveViewState();
+  CUR = path; drawTabs(); renderTree();
+  const full = path && await loadMonaco();
+  if (CUR !== path) return;                     // another tab was picked meanwhile
+  const f = FILES.get(path);
+  $("noFile").hidden = !!f; $("monaco").hidden = !f || !full; $("plain").hidden = !f || full;
+  if (!f) { editor?.setModel(null); return; }
+  if (full) {
+    if (!f.model) {
+      f.model = monaco.editor.createModel(f.text, undefined, monaco.Uri.file("/" + path));
+      // A file with mixed line endings reads back differently the moment it is
+      // loaded. Take that as the starting point, not as an edit.
+      if (f.text === f.saved) f.text = f.saved = f.model.getValue();
+      f.model.onDidChangeContent(() => { f.text = f.model.getValue(); edited(f); });
+    }
+    editor.setModel(f.model); if (f.state) editor.restoreViewState(f.state);
+    editor.focus();
+  } else $("plain").value = f.text;
+}
+$("plain").oninput = () => { const f = FILES.get(CUR); f.text = $("plain").value; edited(f); };
+function edited(f){ if (f.was !== dirty(f)) { f.was = dirty(f); drawTabs(); } }
+function layoutEditor(){ drawTabs(); requestAnimationFrame(() => editor?.layout()); }
+
+function drawTabs(){
+  $("tabs").replaceChildren(...[...FILES.values()].map(f => el("div", {class: "tab" + (f.path === CUR ? " cur" : "")},
+    el("button", {title:f.path, onclick: () => activate(f.path)}, dirty(f) && el("span", {class:"dirty", title:"Not saved"}), base(f.path)),
+    el("button", {class:"icon", "aria-label":"Close " + f.path, title:"Close", onclick: () => closeTab(f.path)}, icon("x")))));
+  $("tabs").querySelector(".cur")?.scrollIntoView({block:"nearest", inline:"nearest"});
+  const f = FILES.get(CUR);
+  $("curPath").textContent = f ? f.path : "";
+  $("saveBtn").disabled = !dirty(f);
+  const u = $("useFile"); u.hidden = !f; u.querySelector("span").textContent = f ? base(f.path) : "";
+}
+function dropTab(path){
+  const f = FILES.get(path); if (!f) return;
+  const order = [...FILES.keys()], at = order.indexOf(path);
+  FILES.delete(path);
+  if (CUR === path) activate(order[at + 1] || order[at - 1] || null); else drawTabs();
+  f.model?.dispose();
+}
+async function closeTab(path){
+  if (dirty(FILES.get(path)) && !await ask({title:"Close without saving?", body:path + " has edits that aren't saved.", ok:"Close it", danger:true})) return;
+  dropTab(path);
 }
 async function saveFile(){
-  if(!curFile){ alert("No file open."); return; }
-  await fetch("/api/file", {method:"POST", headers:H(),
-    body: JSON.stringify({path:curFile, content:document.getElementById("editor").value})});
-  setStatus("Saved "+curFile);
+  const f = FILES.get(CUR); if (!f || !dirty(f)) return;
+  const text = f.text;
+  const put = stamp => api("/api/file", {json:{path:f.path, content:text, stamp}});
+  try {
+    let r;
+    try { r = await put(f.stamp); }
+    catch (e) {
+      if (e.status !== 409) throw e;
+      if (!await ask({title:"Replace the newer version?", ok:"Replace it", danger:true,
+          body:f.path + " changed on disk after you opened it, perhaps by the model. Saving puts your version in its place. The other one is kept for undo."})) return;
+      r = await put(null);
+    }
+    f.saved = text; f.stamp = r.headers.get("x-file-stamp"); edited(f); drawTabs();
+    toast("Saved " + base(f.path)); countChanges();
+  } catch (e) { oops(e); }
 }
-async function undoLast(){
-  const r = await fetch("/api/backups", {headers:H()});
-  if(r.status===401){ badToken(); return; }
-  const list = (await r.json()).backups || [];
-  if(!list.length){ setStatus("Nothing to undo."); return; }
-  const top = list[0];
-  if(!confirm("Undo the last write to:\n\n"+top.path+"\n\nIt goes back to the version saved at "+top.when+".")) return;
-  const u = await fetch("/api/undo", {method:"POST", headers:H(), body:JSON.stringify({})});
-  const res = await u.json();
-  if(res.ok){
-    bubble("↩ Restored "+res.path+" from "+res.restored_from+"\n("+res.steps_left+" more undo step(s) available for that file)","tool");
-    if(curFile===res.path) openFile(curFile);
-    refreshTree();
-    setStatus("Undone: "+res.path);
-  } else {
-    setStatus("Undo failed: "+(res.detail||"unknown"));
+// The model edits files too. Show its version, unless there are unsaved edits.
+async function syncOpenFiles(){
+  for (const f of [...FILES.values()]) {
+    if (dirty(f)) continue;
+    try {
+      const got = await readFile(f.path);
+      if (got.stamp === f.stamp || dirty(f) || !FILES.has(f.path)) continue;
+      f.stamp = got.stamp; f.saved = f.text = got.text;
+      if (f.model) { const s = f.path === CUR && editor.saveViewState(); f.model.setValue(got.text); f.saved = f.text; if (s) editor.restoreViewState(s); }
+      else if (f.path === CUR) $("plain").value = got.text;
+      edited(f);
+    } catch (e) { if (e.status === 404) dropTab(f.path); }
+  }
+}
+$("saveBtn").onclick = saveFile;
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveFile(); }
+});
+addEventListener("beforeunload", e => { if ([...FILES.values()].some(dirty)) e.preventDefault(); });
+
+// ---- changes -----------------------------------------------------------------
+function diffPre(lines){         // lines: [kind, text], kind is a, d, h or ""
+  return el("pre", {class:"diff"}, ...lines.map(([k, t]) => el("span", {class:k}, t)));
+}
+function parseDiff(text){
+  const at = text.indexOf("\n@@"), body = text.startsWith("diff --git") ? (at < 0 ? "" : text.slice(at + 1)) : text;
+  return body.replace(/\n$/, "").split("\n").filter((l, i, a) => a.length > 1 || l).map(l =>
+    l.startsWith("@@") ? ["h", l] : l[0] === "+" ? ["a", l] : l[0] === "-" ? ["d", l] : ["", l]);
+}
+function setCount(repos){
+  const n = repos.reduce((t, r) => t + r.files.length, 0);
+  $("changeCount").textContent = n > 99 ? "99+" : n; $("changeCount").hidden = !n;
+}
+async function countChanges(){
+  if (VIEW === "changes") return loadChanges();
+  try { setCount((await getJSON("/api/changes")).repos); } catch (e) {}
+}
+async function loadChanges(){
+  const box = $("changeList");
+  let repos;
+  try { repos = (await getJSON("/api/changes")).repos; } catch (e) { oops(e); return; }
+  setCount(repos);
+  const opened = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.key));
+  const top = box.scrollTop;
+  box.replaceChildren();
+  if (!repos.length) box.append(el("div", {class:"none"}, el("p", {}, "There is no git repo in this workspace yet, so there is nothing to compare with.")));
+  for (const r of repos) {
+    box.append(el("h3", {}, r.path === "." ? "Workspace" : r.path, el("span", {}, " on " + r.branch)));
+    if (r.error) box.append(el("div", {class:"note bad"}, el("span", {}, r.error)));
+    else if (!r.files.length) box.append(el("div", {class:"none"}, el("p", {}, "Nothing has changed since the last commit.")));
+    for (const f of r.files) {
+      const full = r.path === "." ? f.path : r.path + "/" + f.path, lines = parseDiff(f.diff);
+      const d = el("details", {class:"step"},
+        el("summary", {}, icon("file"), el("span", {class:"what", title:f.path}, f.path), tally(lines, f.kind)),
+        el("div", {class:"body"}, lines.length ? diffPre(lines) : el("pre", {}, "No text to show for this file.")),
+        f.cut && el("div", {class:"none"}, "This is a long one. Only the start is shown."),
+        f.kind !== "deleted" && el("div", {class:"acts"}, el("button", {onclick: () => openFile(full)}, "Open in editor")));
+      d.dataset.key = full; d.open = opened.has(full) || r.files.length === 1;
+      box.append(d);
+    }
+  }
+  box.scrollTop = top;
+}
+function tally(lines, kind){
+  const a = lines.filter(l => l[0] === "a").length, d = lines.filter(l => l[0] === "d").length;
+  return el("span", {class:"tag"}, (kind && kind !== "changed" ? cap(kind) + "  " : ""), el("span", {class:"tag add"}, "+" + a), " ", el("span", {class:"tag bad"}, "−" + d));
+}
+$("changeSync").onclick = loadChanges;
+$("undoBtn").onclick = async () => {
+  try {
+    const last = ((await getJSON("/api/backups")).backups || [])[0];
+    if (!last) { toast("There is nothing to undo."); return; }
+    const w = last.when.match(/^\d{4}(\d\d)(\d\d)-(\d\d)(\d\d)/);
+    if (!await ask({title:"Undo the last write?", ok:"Put it back", body:last.path + " goes back to the version kept at " + w[3] + ":" + w[4] + "."})) return;
+    const r = await getJSON("/api/undo", {json:{path:last.path}});
+    toast("Put back " + r.path);
+    refreshTree(); syncOpenFiles(); loadChanges();
+  } catch (e) { oops(e); }
+};
+
+// ---- terminal -----------------------------------------------------------------
+let term = null, fit = null, sock = null, termLoading = null;
+function fitTerminal(){ if (VIEW === "terminal") { try { fit.fit(); } catch (e) {} } }
+const tell = msg => { if (sock?.readyState === 1) sock.send(JSON.stringify(msg)); };
+async function openTerminal(){
+  try {
+    await (termLoading ||= (async () => {
+      document.head.append(el("link", {rel:"stylesheet", href:CDN + "@xterm/xterm@6.0.0/css/xterm.css"}));
+      // As modules: Monaco's loader would otherwise swallow the plain builds.
+      const [x, f] = await Promise.all([import(CDN + "@xterm/xterm@6.0.0/lib/xterm.mjs"), import(CDN + "@xterm/addon-fit@0.11.0/lib/addon-fit.mjs")]);
+      term = new x.Terminal({cursorBlink:true, fontSize:Math.round(SIZE * .88), scrollback:10000,
+        fontFamily:getComputedStyle(document.documentElement).getPropertyValue("--mono"),
+        theme:{background:"#0c0f12", foreground:"#f1f4f8", cursor:"#ffb366"}});
+      fit = new f.FitAddon(); term.loadAddon(fit); term.open($("xterm"));
+      term.onData(data => tell({type:"input", data}));
+      term.onResize(({rows, cols}) => tell({type:"resize", rows, cols}));
+      new ResizeObserver(fitTerminal).observe($("xterm"));
+    })());
+  } catch (e) { termLoading = null; $("termState").textContent = "The terminal couldn't load. Check your internet connection."; $("termAgain").hidden = false; return; }
+  fitTerminal(); term.focus();
+  if (!sock || sock.readyState > 1) connectTerminal();
+}
+function connectTerminal(){
+  const s = sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/terminal_ws?token=" + encodeURIComponent(TOKEN));
+  $("termState").textContent = "Connecting…"; $("termAgain").hidden = true;
+  s.onopen = () => { $("termState").textContent = "Connected"; tell({type:"resize", rows:term.rows, cols:term.cols}); };
+  s.onmessage = e => term.write(e.data);
+  s.onclose = () => { if (sock === s) { $("termState").textContent = "Disconnected"; $("termAgain").hidden = false; } };
+}
+$("termClear").onclick = () => { term?.clear(); term?.focus(); };
+$("termAgain").onclick = () => { term?.reset(); openTerminal(); };
+
+// ---- markdown --------------------------------------------------------------------
+// Just the parts a coding model uses, built out of DOM nodes so that nothing
+// in a reply can ever turn into live HTML.
+function inline(text, into){
+  const rx = /(`+)([\s\S]+?)\1(?!`)|\*\*([^\n]+?)\*\*|(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()`]+[^\s<>()`.,;:!?'"])/g;
+  let at = 0, m;
+  while ((m = rx.exec(text))) {
+    into.append(text.slice(at, m.index)); at = rx.lastIndex;
+    if (m[2] !== undefined) into.append(el("code", {}, m[2]));
+    else if (m[3] !== undefined) into.append(inline(m[3], el("strong")));
+    else if (m[4] !== undefined) into.append(inline(m[4], el("em")));
+    else into.append(el("a", {href: m[6] || m[7], target:"_blank", rel:"noopener noreferrer"}, m[5] || m[7]));
+  }
+  into.append(text.slice(at));
+  return into;
+}
+function codeBlock(text, lang){
+  const pre = el("pre", {}, el("code", {}, text)); pre.dataset.lang = lang;
+  return el("div", {class:"code"}, el("header", {}, lang || "text", el("span", {class:"sp"}),
+    el("button", {onclick: e => copy(text, e.currentTarget)}, "Copy")), pre);
+}
+const ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+function markdown(src, out){
+  const L = src.replace(/\r/g, "").split("\n");
+  let i = 0;
+  const cells = l => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(c => c.trim());
+  const block = l => /^\s*(```|~~~)|^#{1,6}\s|^\s*>|^\s*([-*_])(\s*\2){2,}\s*$/.test(l) || ITEM.test(l);
+  function list(ind){
+    const num = /\d/.test(L[i].match(ITEM)[2]), box = el(num ? "ol" : "ul");
+    if (num) box.start = parseInt(L[i].match(ITEM)[2]);
+    while (i < L.length) {
+      const m = L[i].match(ITEM);
+      if (m && m[1].length > ind && box.lastChild) { box.lastChild.append(list(m[1].length)); continue; }
+      if (m && m[1].length >= ind && /\d/.test(m[2]) === num) { box.append(inline(m[3], el("li"))); i++; continue; }
+      if (m) break;
+      const f = L[i].match(/^(\s+)(```|~~~)/);
+      if (f) { box.lastChild.append(fence(f[1].length)); continue; }
+      if (/^\s+\S/.test(L[i])) { inline(" " + L[i].trim(), box.lastChild); i++; continue; }
+      if (!L[i].trim() && i + 1 < L.length && /^\s+\S/.test(L[i+1]) || !L[i].trim() && ITEM.test(L[i+1] || "") && L[i+1].match(ITEM)[1].length >= ind) { i++; continue; }
+      break;
+    }
+    return box;
+  }
+  function fence(ind){
+    const m = L[i++].trim().match(/^(`{3,}|~{3,})\s*([\w+#.-]*)/), body = [];
+    while (i < L.length && !(L[i].trim().startsWith(m[1]) && !L[i].trim().replace(/[`~]/g, ""))) body.push(L[i++]);
+    i++;
+    return codeBlock(body.map(l => l.slice(0, ind).trim() ? l : l.slice(ind)).join("\n"), m[2]);
+  }
+  while (i < L.length) {
+    const l = L[i]; let m;
+    if (!l.trim()) { i++; }
+    else if (/^\s*(`{3,}|~{3,})/.test(l)) out.append(fence(l.match(/^\s*/)[0].length));
+    else if ((m = l.match(/^(#{1,6})\s+(.*?)\s*#*$/))) { out.append(inline(m[2], el("h" + Math.min(5, m[1].length + 2)))); i++; }
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.append(el("hr")); i++; }
+    else if (/^\s*>/.test(l)) { const q = []; while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*> ?/, "")); out.append(markdown(q.join("\n"), el("blockquote"))); }
+    else if ((m = l.match(ITEM))) out.append(list(m[1].length));
+    else if (l.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(L[i+1] || "")) {
+      const t = el("table", {}, el("tr", {}, ...cells(l).map(c => inline(c, el("th"))))); i += 2;
+      while (i < L.length && L[i].includes("|")) t.append(el("tr", {}, ...cells(L[i++]).map(c => inline(c, el("td")))));
+      out.append(t);
+    } else {
+      const p = [l]; i++;
+      while (i < L.length && L[i].trim() && !block(L[i])) p.push(L[i++]);
+      out.append(inline(p.join("\n"), el("p")));
+    }
+  }
+  return out;
+}
+// Colour the code once a reply has finished, with the editor's own rules.
+async function colour(box){
+  const blocks = [...box.querySelectorAll("pre[data-lang]")].filter(p => p.dataset.lang);
+  if (!blocks.length || !await loadMonaco()) return;
+  const alias = {py:"python", js:"javascript", ts:"typescript", sh:"shell", bash:"shell", "c++":"cpp", yml:"yaml", md:"markdown"};
+  for (const p of blocks) {
+    const lang = alias[p.dataset.lang.toLowerCase()] || p.dataset.lang.toLowerCase();
+    if (!monaco.languages.getLanguages().some(x => x.id === lang)) continue;
+    const code = p.firstChild, html = await monaco.editor.colorize(code.textContent, lang, {tabSize:4});   // escapes its input
+    code.innerHTML = html;
   }
 }
 
-async function showDiff(){
-  setStatus("Getting git diff…");
-  const r = await fetch("/api/gitdiff", {headers:H()});
-  if(r.status===401){ badToken(); return; }
-  const text = await r.text();
-  bubble("🔀 Git diff (review before committing):\n\n"+text, "tool");
-  setStatus("");
-}
-function badToken(){ localStorage.removeItem("qc_token"); TOKEN=""; showLogin("Bad token — try again."); }
-function setStatus(s){ document.getElementById("status").textContent = s; }
+// ---- drawing the conversation ---------------------------------------------------
+let messages = [];           // what the model is sent, in OpenAI form
+const log = $("log");
+let stick = true;
+log.addEventListener("scroll", () => {
+  stick = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+  $("toEnd").hidden = stick;
+});
+function follow(force){ if (force) stick = true; if (stick) log.scrollTop = log.scrollHeight; }
+new ResizeObserver(() => follow()).observe(log);
+$("toEnd").onclick = () => follow(true);
+function add(node){ $("hello")?.remove(); log.append(node); follow(); return node; }
 
-let busyTimer=null, busySince=0, busyWhat="";
-function busy(what){
-  busyWhat=what; busySince=Date.now();
-  if(busyTimer) clearInterval(busyTimer);
-  const tick=()=>{
-    const s=Math.round((Date.now()-busySince)/1000);
-    const mins=Math.floor(s/60), secs=s%60;
-    setStatus(busyWhat+" — "+(mins?mins+"m ":"")+secs+"s");
+const CONTINUE = "Continue where you left off. Do not start over.";
+const NUDGE = "You stopped after thinking without answering.";
+const FILE_TAG = /^\[I have (.+) open in the editor\]\n/;
+
+function addMe(content){
+  const parts = Array.isArray(content) ? content : [{type:"text", text:content}];
+  let text = parts.filter(p => p.type === "text").map(p => p.text).join("\n");
+  const tag = text.match(FILE_TAG); if (tag) text = text.slice(tag[0].length);
+  const d = el("div", {class:"me"}, tag && el("small", {}, tag[1]), text === CONTINUE ? "Continue" : text);
+  for (const p of parts) if (p.type === "image_url") d.append(el("img", {src:p.image_url.url, alt:"Picture you sent", onload: () => follow()}));
+  return add(d);
+}
+function addReply(){
+  const d = add(el("div", {class:"ai"})); let text = "", due = false;
+  const paint = () => { due = false; d.replaceChildren(); markdown(text, d); follow(); };
+  return {
+    push(t){ text += t; if (!due) { due = true; setTimeout(() => due && paint(), Math.min(400, 40 + text.length / 100)); } },
+    end(){ if (due || !d.children.length) paint(); due = false; if (!text.trim()) d.remove(); else colour(d).catch(() => {}); },
+    get text(){ return text; },
   };
-  tick(); busyTimer=setInterval(tick,1000);
 }
-function notBusy(){ if(busyTimer) clearInterval(busyTimer); busyTimer=null; setStatus(""); }
+function addThinking(){
+  const pre = el("pre"), body = el("div", {class:"body"}, pre), name = el("span", {class:"what"}, "Thinking");
+  const d = add(el("details", {class:"step think", open:true}, el("summary", {}, icon("think"), name), body));
+  return { push(t){ pre.append(t); body.scrollTop = body.scrollHeight; follow(); }, end(){ name.textContent = "Thought about it"; d.open = false; } };
+}
+function addNote(text, bad, ...buttons){ return add(el("div", {class:"note" + (bad ? " bad" : "")}, el("span", {}, text), ...buttons)); }
 
-function bubble(text, cls){
-  const d=document.createElement("div"); d.className="msg "+cls; d.textContent=text;
-  document.getElementById("chat").appendChild(d);
-  d.scrollIntoView({behavior:"smooth"});
-  return d;
+const q = s => el("code", {}, String(s ?? ""));
+const TOOLS = {
+  read_file:  ["file", a => ["Read ", q(a.path)]],
+  edit_file:  ["pen",  a => ["Edit ", q(a.path)]],
+  write_file: ["pen",  a => ["Write ", q(a.path)]],
+  run_bash:   ["term", a => ["Run ", q(a.command)]],
+  list_dir:   ["folder", a => ["List ", q(a.path || "workspace")]],
+  glob:       ["find", a => ["Find files ", q(a.pattern)]],
+  grep:       ["find", a => ["Search for ", q(a.pattern)]],
+  mkdir:      ["folder", a => ["New folder ", q(a.path)]],
+  move:       ["file", a => ["Move ", q(a.path), " to ", q(a.to)]],
+  copy_path:  ["file", a => ["Copy ", q(a.path)]],
+  delete_path:["x",    a => ["Delete ", q(a.path)]],
+  web_search: ["web",  a => ["Search the web for ", q(a.query)]],
+  fetch_url:  ["web",  a => ["Read ", q(a.url)]],
+};
+function failed(tool, r){
+  if (tool === "run_bash") return !/^\(exit 0\b/.test(r);
+  if (tool === "edit_file") return !r.startsWith("edited");
+  if (tool === "write_file") return !r.startsWith("wrote");
+  return /^\((refused|failed|error|no such|not a|not readable|could not|unknown tool|wrong arg|tool error|bad |fetch failed|search failed|web search is off|HTTP \d|stopped)/.test(r);
+}
+function addTool(tool, args){
+  args = args || {};
+  const [ic, words] = TOOLS[tool] || ["bolt", () => [tool]];
+  const tag = el("span", {class:"tag"}, el("span", {class:"spin"})), what = el("span", {class:"what"}, ...words(args));
+  what.title = what.textContent;
+  const body = el("div", {class:"body"});
+  const d = add(el("details", {class:"step"}, el("summary", {}, icon(ic), what, tag), body));
+  const text = t => body.append(el("pre", {}, t));
+  if (tool === "run_bash") text("$ " + args.command);
+  return { done(result){
+    const bad = failed(tool, result);
+    tag.replaceChildren(); tag.className = "tag" + (bad ? " bad" : "");
+    if (!bad && (tool === "edit_file" || tool === "write_file")) {
+      const split = (s, k, c) => String(s || "") === "" ? [] : String(s).replace(/\n$/, "").split("\n").map(l => [k, c + l]);
+      const lines = tool === "edit_file" ? [...split(args.old_text, "d", "-"), ...split(args.new_text, "a", "+")] : split(args.content, "a", "+");
+      tag.replaceWith(tally(lines));
+      body.append(diffPre(lines.slice(0, 600)));
+      d.open = lines.length <= 24;
+      d.append(el("div", {class:"acts"}, el("button", {onclick: () => openFile(args.path)}, "Open in editor")));
+    } else {
+      if (tool === "run_bash") { const m = result.match(/^\(exit (-?\d+)/); tag.textContent = bad ? (m ? "Exit " + m[1] : "Failed") : "Done"; }
+      else tag.textContent = bad ? "Didn't work" : "";
+      text(tool === "run_bash" ? result.replace(/^\(exit -?\d+\)\n/, "").replace(/^\(exit -?\d+, no output\)/, "(no output)") : result);
+    }
+    follow();
+  } };
+}
+function renderAll(){
+  log.replaceChildren();
+  const answers = new Map(messages.filter(m => m.role === "tool").map(m => [m.tool_call_id, m.content]));
+  for (const m of messages) {
+    if (m.role === "user") { if (!String(m.content).startsWith(NUDGE)) addMe(m.content); }
+    else if (m.role === "assistant") {
+      if (m.content) { const r = addReply(); r.push(m.content); r.end(); }
+      for (const c of m.tool_calls || []) {
+        let a = {}; try { a = JSON.parse(c.function.arguments || "{}"); } catch (e) {}
+        addTool(c.function.name, a).done(String(answers.get(c.id) ?? "(no result)"));
+      }
+    }
+  }
+  if (!messages.length) hello();
+  follow(true);
 }
 
-// ---- pictures --------------------------------------------------------
-// The model on the pod reports vision: true, so a screenshot is often the
-// fastest way to say what is wrong. Paste one with Ctrl+V, drop it on the
-// window, or use the Image button.
-let PENDING = [];           // data URLs waiting to go with the next message
-
-// Shrunk before sending. A phone screenshot is several megabytes, and the
-// model downsamples it anyway: sending the original just makes the pod sit
-// there receiving it.
-const MAX_EDGE = 1280;
-function shrink(file){
-  return new Promise((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onerror = () => reject(new Error("could not read that file"));
-    fr.onload = () => {
-      const im = new Image();
-      im.onerror = () => reject(new Error("that file is not an image"));
-      im.onload = () => {
-        let { width: w, height: h } = im;
-        const big = Math.max(w, h);
-        if (big > MAX_EDGE) { const k = MAX_EDGE / big; w = Math.round(w*k); h = Math.round(h*k); }
-        const c = document.createElement("canvas");
-        c.width = w; c.height = h;
-        c.getContext("2d").drawImage(im, 0, 0, w, h);
-        resolve(c.toDataURL("image/jpeg", 0.85));
-      };
-      im.src = fr.result;
-    };
-    fr.readAsDataURL(file);
-  });
+function hello(){
+  log.replaceChildren(el("div", {id:"hello"}, el("h1", {}, "What should we work on?"),
+    el("p", {}, "The model can read and change your files, run commands and use git. You see every step, and you can stop it at any time."),
+    el("div", {id:"starts"})));
+  drawStarts();
+}
+function drawStarts(){
+  const box = $("starts"); if (!box) return;
+  const fill = t => () => { $("input").value = t; growInput(); $("input").focus(); };
+  const empty = !ENTRIES.length && CWD === ".", repo = ACTIONS.find(a => a.id === "get-repo");
+  const b = (ic, label, run) => el("button", {class:"edge", onclick:run}, icon(ic), label);
+  box.replaceChildren(...(empty ? [
+    repo && b("down", "Get the repo", () => runAction(repo)),
+    b("file", "Start a new Python script", fill("Write a Python script that ")),
+    b("code", "Start a new C++ program", fill("Write a small C++ program, with a CMakeLists.txt, that ")),
+  ] : [
+    b("find", "Explain how this project works", () => { $("input").value = "Read the code in this workspace and explain how the project works and where the important parts are."; send(); }),
+    b("pen", "Change or add something", fill("Change ")),
+    b("term", "Fix something that is broken", fill("This is broken, please find out why and fix it: ")),
+  ]).filter(Boolean));
 }
 
-async function addFiles(files){
+// ---- past chats --------------------------------------------------------------------
+// Kept in this browser. Pictures are left out: a few would fill the space.
+let chatId = String(Date.now());
+function titleOf(list){
+  const u = list.find(m => m.role === "user"); if (!u) return "";
+  const t = Array.isArray(u.content) ? u.content.find(p => p.type === "text")?.text || "Picture" : u.content;
+  return t.replace(FILE_TAG, "").trim().slice(0, 70);
+}
+function keepChat(){
+  if (!messages.length) return;
+  const slim = messages.map(m => Array.isArray(m.content)
+    ? {...m, content: m.content.map(p => p.type === "image_url" ? {type:"text", text:"(a picture was here)"} : p)} : m);
+  let all = store.get("qc_chats", []).filter(c => c.id !== chatId);
+  all.unshift({id:chatId, title:titleOf(messages), at:Date.now(), messages:slim});
+  all = all.slice(0, 20);
+  while (all.length && !store.set("qc_chats", all)) all.pop();       // full: let the oldest go
+  store.set("qc_chat", chatId);
+}
+function openChat(c){
+  if (turn) { toast("Stop the current reply first."); return; }
+  chatId = c.id; messages = c.messages; store.set("qc_chat", chatId); renderAll();
+}
+$("newChat").onclick = () => {
+  if (turn) { toast("Stop the current reply first."); return; }
+  chatId = String(Date.now()); messages = []; store.set("qc_chat", chatId); renderAll(); $("input").focus();
+};
+$("pastBtn").onclick = e => {
+  const all = store.get("qc_chats", []).filter(c => c.id !== chatId);
+  if (!all.length) { toast("No other chats yet."); return; }
+  openMenu(e.currentTarget, all.map(c => ({label:c.title || "Untitled", hint:new Date(c.at).toLocaleString([], {dateStyle:"medium", timeStyle:"short"}), run: () => openChat(c)})));
+};
+
+// ---- ready-made commands --------------------------------------------------------------
+// The page asks for the LIST of actions and sends back only a name. It never
+// sends a command, so these cannot become a second shell.
+let ACTIONS = [];
+async function loadActions(){
+  try { ACTIONS = (await getJSON("/api/actions")).actions; drawStarts(); } catch (e) { oops(e); }
+}
+async function runAction(a){
+  if (a.id === "push" && !await ask({title:"Push to GitHub?", ok:"Commit and push", body:"This commits every change in the repo and pushes the branch you are on."})) return;
+  const card = addTool(a.label, {}); follow(true);
+  try {
+    const out = (await getJSON("/api/run", {json:{action:a.id}})).output || "";
+    card.done(out.replace(/^\(exit 0(?:, no output)?\)\n?/, "") || "(no output)");
+    const d = log.lastElementChild; if (d.matches("details")) d.open = true;
+    if (/^\((?!exit 0)/.test(out)) addNote(a.label + " didn't work. The output above says why.", true);
+  } catch (e) { card.done("(failed: " + e.message + ")"); }
+  refreshTree(); syncOpenFiles(); countChanges(); follow(true);
+}
+$("cmdBtn").onclick = e => {
+  if (!ACTIONS.length) { toast("The commands haven't loaded yet."); loadActions(); return; }
+  openMenu(e.currentTarget, ACTIONS.map(a => ({label:a.label, hint:a.hint, run: () => runAction(a)})));
+};
+
+// ---- pictures ------------------------------------------------------------------------
+let PENDING = [];
+const MAX_EDGE = 1280;       // the model shrinks them anyway
+async function shrink(file){
+  const im = await createImageBitmap(file).catch(() => { throw new Error(file.name + " isn't a picture this browser can read."); });
+  const k = Math.min(1, MAX_EDGE / Math.max(im.width, im.height));
+  const c = el("canvas", {width:Math.round(im.width * k), height:Math.round(im.height * k)});
+  c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", .85);
+}
+async function addPictures(files){
   for (const f of files) {
-    if (!f || !f.type.startsWith("image/")) continue;
-    try { PENDING.push(await shrink(f)); }
-    catch (e) { bubble("Could not read that picture: " + e.message, "tool"); }
+    if (!f.type.startsWith("image/")) { toast("Only pictures can go in a message. Use + under Files to upload " + f.name + "."); continue; }
+    try { PENDING.push(await shrink(f)); } catch (e) { oops(e); }
   }
   drawPending();
 }
-
 function drawPending(){
-  const box = document.getElementById("pending");
-  box.innerHTML = "";
-  PENDING.forEach((url, i) => {
-    const chip = document.createElement("div"); chip.className = "chip";
-    const img = document.createElement("img"); img.src = url;
-    const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
-    x.title = "Remove this picture";
-    x.onclick = () => { PENDING.splice(i,1); drawPending(); };
-    chip.appendChild(img); chip.appendChild(x); box.appendChild(chip);
-  });
-  // Draw all chips
+  $("pending").replaceChildren(...PENDING.map((src, i) => el("div", {}, el("img", {src, alt:"Picture to send"}),
+    el("button", {"aria-label":"Remove this picture", onclick: () => { PENDING.splice(i, 1); drawPending(); }}, icon("x")))));
 }
+$("picBtn").onclick = () => $("imgPick").click();
+$("imgPick").onchange = e => { addPictures([...e.target.files]); e.target.value = ""; };
+$("input").addEventListener("paste", e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addPictures(f); } });
+const hasFiles = e => e.dataTransfer?.types.includes("Files");
+document.addEventListener("dragover", e => { if (hasFiles(e)) { e.preventDefault(); $("drop").hidden = false; } });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) $("drop").hidden = true; });
+document.addEventListener("drop", e => { $("drop").hidden = true; if (hasFiles(e)) { e.preventDefault(); addPictures([...e.dataTransfer.files]); } });
 
-document.addEventListener("paste", e => {
-  const items = (e.clipboardData && e.clipboardData.files) || [];
-  if (items.length) { addFiles(items); e.preventDefault(); }
-});
-document.addEventListener("dragover", e => e.preventDefault());
-document.addEventListener("drop", e => {
-  if (e.dataTransfer && e.dataTransfer.files.length) {
-    addFiles(e.dataTransfer.files); e.preventDefault();
-  }
-});
-
-async function send(){
-  const inp=document.getElementById("input"); const text=inp.value.trim();
-  if(!text && !PENDING.length) return;
-  inp.value="";
-
-  if (PENDING.length) {
-    // OpenAI content-parts form, which llama-server accepts when a vision
-    // projector is loaded.
-    const parts = [{type:"text", text: text || "What do you see here?"}];
-    for (const url of PENDING) parts.push({type:"image_url", image_url:{url}});
-    bubbleWithImages(text, PENDING);
-    history.push({role:"user", content: parts.map(p => JSON.stringify(p, null, 2))});
-    PENDING = []; drawPending();
-  } else {
-    bubble(text,"user");
-    history.push({role:"user", content:text});
-  }
-  await run();
+// ---- talking to the model ---------------------------------------------------------------
+let turn = null;             // {stop} while a reply is under way
+let busyTimer = null;
+function busy(what){
+  if (!what) { clearInterval(busyTimer); busyTimer = null; $("busy").hidden = true; return; }
+  if ($("busyWhat").textContent !== what) $("busyWhat").textContent = what;
+  if (busyTimer) return;
+  const t0 = Date.now();
+  const tick = () => { const s = Math.round((Date.now() - t0) / 1000); $("busyTime").textContent = (s > 59 ? Math.floor(s / 60) + "m " : "") + s % 60 + "s"; };
+  tick(); busyTimer = setInterval(tick, 1000); $("busy").hidden = false;
 }
+function growInput(){ const i = $("input"); i.style.height = "auto"; i.style.height = i.scrollHeight + "px"; }
+$("input").oninput = growInput;
+$("input").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+};
+$("send").onclick = () => send();
+$("stop").onclick = () => turn?.stop.abort();
+for (const id of ["thinkBtn", "useFile"]) $(id).onclick = e => {
+  const b = e.currentTarget; b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true");
+};
+const pressed = id => $(id).getAttribute("aria-pressed") === "true";
 
-function bubbleWithImages(text, urls){
-  const d=document.createElement("div"); d.className="msg user";
-  if (text) d.textContent = text;
-  urls.forEach(u => { const i=document.createElement("img"); i.src=u; d.appendChild(i); });
-  const chat=document.getElementById("chat");
-  chat.appendChild(d); chat.scrollTop = chat.scrollHeight;
-}
-
-function continueRun(){
-  document.getElementById("contBtn").style.display="none";
-  bubble("continue","user");
-  history.push({role:"user", content:"Continue where you left off. Do not start over."});
+function send(text){
+  if (turn) { toast("Still working. Press Stop first."); return; }
+  const typed = text === undefined;
+  if (typed) text = $("input").value.trim();
+  if (!text && !PENDING.length) return;
+  if (typed) { $("input").value = ""; growInput(); }
+  if (typed && CUR && pressed("useFile")) text = "[I have " + CUR + " open in the editor]\n" + text;
+  const content = typed && PENDING.length
+    ? [{type:"text", text: text || "What do you see here?"}, ...PENDING.map(url => ({type:"image_url", image_url:{url}}))] : text;
+  if (typed) { PENDING = []; drawPending(); }
+  messages.push({role:"user", content});
+  addMe(content); keepChat();
   run();
 }
 
+// A tool call must be followed by its result, or the next request is refused.
+function settle(list){
+  const have = new Set(list.filter(m => m.role === "tool").map(m => m.tool_call_id));
+  return list.flatMap(m => [m, ...(m.tool_calls || []).filter(c => !have.has(c.id))
+    .map(c => ({role:"tool", tool_call_id:c.id, content:"(stopped by the person before this finished)"}))]);
+}
+
 async function run(){
-  const btn=document.getElementById("sendBtn"); btn.disabled=true; busy("Waiting for the model");
-  document.getElementById("contBtn").style.display="none";
-  let botBubble=null, thinkBubble=null, thinkSpan=null;
-  try{
-    const r = await fetch("/api/chat", {method:"POST", headers:H(),
-      body: JSON.stringify({messages: history,
-                            thinking: document.getElementById("thinkBox").checked})});
-    if(r.status===401){ badToken(); return; }
-    const reader = r.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    while(true){
-      const {value, done} = await reader.read();
-      if(done) break;
-      buf += dec.decode(value, {stream:true});
-      let nl;
-      while((nl = buf.indexOf("\n")) >= 0){
-        const line = buf.slice(0, nl); buf = buf.slice(nl+1);
-        if(!line.trim()) continue;
-        let ev; try{ ev = JSON.parse(line); }catch(e){ continue; }
-        if(ev.type==="text"){
-          thinkBubble = null;
-          if(!botBubble) { botBubble = bubble("", "bot"); busy("Writing"); }
-          botBubble.textContent += ev.delta;
-          botBubble.scrollIntoView({block:"end"});
-        } else if(ev.type==="tool"){
-          botBubble = null; thinkBubble = null;   // next output starts fresh
-          bubble("🔧 "+ev.tool+" "+JSON.stringify(ev.args).slice(0,400)+"\n"+(ev.result||"").slice(0,1200),"tool");
-          busy("Step "+(ev.step||"?")+": "+ev.tool);
-        } else if(ev.type==="thinking"){
-          if(!thinkBubble){
-            thinkBubble = bubble("", "think");
-            thinkBubble.innerHTML = "<b>thinking…</b>";
-            thinkSpan = document.createElement("span");
-            thinkBubble.appendChild(thinkSpan);
-          }
-          thinkSpan.textContent += ev.delta;
-          thinkBubble.scrollTop = thinkBubble.scrollHeight;
-          busy("Thinking");
-        } else if(ev.type==="stalled"){
-          thinkBubble=null; botBubble=null;
-          bubble("⚠ "+ev.note,"tool");
-        } else if(ev.type==="note"){
-          setStatus("ℹ "+ev.note);
-        } else if(ev.type==="limit"){
-          botBubble = null;
-          bubble("⏸ "+ev.note,"tool");
-          document.getElementById("contBtn").style.display="";
-        } else if(ev.type==="done"){
-          history = ev.messages;            // keep full tool context
-          refreshTree();                    // files may have changed
-        } else if(ev.type==="error"){
-          bubble("⚠ "+ev.error,"bot");
-        }
-      }
-    }
-  }catch(e){ bubble("⚠ "+e,"bot"); }
-  finally{ btn.disabled=false; notBusy(); }
-}
-
-// Tab switching
-function switchTab(event, tabName) {
-  const panels = document.querySelectorAll('.tabPanel');
-  panels.forEach(p => p.classList.remove('active'));
-  const buttons = document.querySelectorAll('.tabBtn');
-  buttons.forEach(b => b.classList.remove('active'));
-  document.getElementById(tabName).classList.add('active');
-  event.target.classList.add('active');
-  
-  // Load settings when settings tab is activated
-  if (tabName === 'settings' && !settingsLoaded) {
-    settingsLoaded = true;
-    loadSettings();
-  }
-}
-
-// Terminal
-let terminalInited = false;
-// Terminal is now handled by xterm.js with WebSocket
-// Old command-based terminal functions removed
-
-// Settings
-let settingsLoaded = false;
-
-function loadSettings() {
-  document.getElementById('settingsStatus').textContent = 'Loading...';
-  fetch('/api/config', {headers: H()})
-    .then(r => r.json())
-    .then(c => {
-      document.getElementById('setBackend').value = c.backend || '';
-      document.getElementById('setModel').value = c.model || '';
-      document.getElementById('setWorkspace').value = c.workspace || '';
-      document.getElementById('setPort').value = c.port || '';
-      document.getElementById('setMaxSteps').value = c.max_steps || '';
-      document.getElementById('setCtxChars').value = c.ctx_chars || '';
-      document.getElementById('setThinking').value = c.thinking ? 'on' : 'off';
-      // Don't show token in the field
-      document.getElementById('settingsStatus').textContent = 'Loaded';
-      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 2000);
-    })
-    .catch(e => {
-      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
-      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
-    });
-}
-
-function saveSettings() {
-  const settings = {
-    backend: document.getElementById('setBackend').value || null,
-    model: document.getElementById('setModel').value || null,
-    workspace: document.getElementById('setWorkspace').value || null,
-    token: document.getElementById('setToken').value || null,
-    port: parseInt(document.getElementById('setPort').value) || null,
-    max_steps: parseInt(document.getElementById('setMaxSteps').value) || null,
-    ctx_chars: parseInt(document.getElementById('setCtxChars').value) || null,
-    thinking: document.getElementById('setThinking').value
+  turn = {stop: new AbortController()};
+  $("send").hidden = true; $("stop").hidden = false;
+  busy("Waiting for the model"); follow(true);
+  const before = messages;
+  let made = [], reply = null, thought = null, card = null, ended = false, unsaid = "";
+  const closeText = () => { reply?.end(); thought?.end(); reply = thought = null; };
+  const again = () => el("button", {class:"edge", onclick: e => { if (turn) return; e.currentTarget.closest(".note").remove(); run(); }}, "Try again");
+  const on = {
+    text(ev){ thought?.end(); thought = null; reply ||= addReply(); reply.push(ev.delta); unsaid += ev.delta; busy("Writing"); },
+    thinking(ev){ thought ||= addThinking(); thought.push(ev.delta); busy("Thinking"); },
+    tool_start(ev){ closeText(); card = addTool(ev.tool, ev.args); busy(ev.tool === "run_bash" ? "Running a command" : "Working on step " + ev.step); },
+    tool(ev){
+      closeText(); (card || addTool(ev.tool, ev.args)).done(ev.result || ""); card = null; busy("Waiting for the model");
+      if (/^(edit_file|write_file|move|copy_path|delete_path|mkdir|run_bash)$/.test(ev.tool)) { refreshTree(); syncOpenFiles(); countChanges(); }
+    },
+    message(ev){ made.push(ev.message); unsaid = ""; messages = before.concat(made); keepChat(); },
+    note(){ busy("Trimmed old output to make room"); },
+    stalled(ev){ closeText(); addNote(ev.note); },
+    limit(ev){ closeText(); card?.done("(stopped: the same call kept giving the same result)"); card = null;
+      addNote(ev.note, false, el("button", {class:"edge", onclick: () => send(CONTINUE)}, "Continue")); },
+    done(ev){ messages = settle(ev.messages); ended = true; },
+    error(ev){ closeText(); addNote(ev.error, true, again()); ended = "error"; },
   };
-  
-  document.getElementById('settingsStatus').textContent = 'Saving...';
-  document.getElementById('saveSettings').disabled = true;
-  
-  fetch('/api/config', {
-    method: 'POST',
-    headers: H(),
-    body: JSON.stringify(settings)
-  })
-    .then(r => {
-      if (!r.ok) throw new Error('Failed to save: ' + r.status);
-      return r.json();
-    })
-    .then(data => {
-      document.getElementById('settingsStatus').textContent = 'Saved! Changes take effect immediately.';
-      document.getElementById('saveSettings').disabled = false;
-      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
-      if (settings.token) {
-        localStorage.setItem('qc_token', settings.token);
-        TOKEN = settings.token;
-      }
-    })
-    .catch(e => {
-      document.getElementById('settingsStatus').textContent = 'Error: ' + e;
-      document.getElementById('saveSettings').disabled = false;
-      setTimeout(() => document.getElementById('settingsStatus').textContent = '', 3000);
-    });
-}
-
-async function testBackend() {
-  const backend = document.getElementById('setBackend').value;
-  if (!backend) {
-    document.getElementById('settingsStatus').textContent = 'Please enter a backend URL first';
-    return;
-  }
-  document.getElementById('settingsStatus').textContent = 'Testing backend...';
   try {
-    const r = await fetch(backend + '/models', {headers: H(), timeout: 5000});
-    if (r.ok) {
-      const data = await r.json();
-      const models = data.data || data.models || [];
-      document.getElementById('settingsStatus').textContent = '✓ Backend is reachable. Found ' + models.length + ' model(s)';
-    } else {
-      document.getElementById('settingsStatus').textContent = '✗ Backend responded with error: ' + r.status;
+    const r = await api("/api/chat", {json:{messages, thinking: pressed("thinkBtn")}, signal: turn.stop.signal});
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let buf = "";;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const lines = (buf + value).split("\n"); buf = lines.pop();
+      for (const line of lines) { if (!line.trim()) continue; const ev = JSON.parse(line); on[ev.type]?.(ev); }
     }
+    if (!ended) { closeText(); addNote("The connection closed before the reply finished.", true, again()); }
   } catch (e) {
-    document.getElementById('settingsStatus').textContent = '✗ Cannot reach backend: ' + e.message;
+    closeText();
+    if (e.name === "AbortError") addNote("Stopped.");
+    else if (e.status !== 401) addNote(e instanceof ApiError ? e.message : "The connection to the server was lost.", true, again());
+  } finally {
+    card?.done("(stopped before this finished)");
+    if (ended !== true) {
+      // Keep what did happen, so the model knows about it next time.
+      const stopped = turn.stop.signal.aborted;
+      if (unsaid.trim()) made.push({role:"assistant", content:unsaid});
+      else if (stopped && !made.length) made.push({role:"assistant", content:"(Stopped before answering.)"});
+      messages = settle(before.concat(made));
+    }
+    closeText(); keepChat(); busy(null); turn = null;
+    $("send").hidden = false; $("stop").hidden = true;
+    refreshTree(); syncOpenFiles(); countChanges(); checkModel();
   }
 }
 
-function init(){
-  refreshTree();
-  loadActions();
-  showWho();
-  fetch("/api/config",{headers:H()}).then(r=>r.json())
-    .then(c=>{
-      document.getElementById("thinkBox").checked = !!c.thinking;
-      setStatus("Model: "+c.model+(c.thinking?" (thinking on)":""));
-    }).catch(()=>{});
+// ---- model light and settings --------------------------------------------------------------
+async function checkModel(){
+  let h;
+  try { h = await getJSON("/api/health"); } catch (e) { h = {online:false, detail:e.message}; }
+  $("dot").className = h.online ? "on" : "off";
+  const size = h.ctx_tokens ? ", " + Math.round(h.ctx_tokens / 1024) + "k context" : "";
+  $("modelName").textContent = h.online ? base(h.model).replace(/\.gguf$/i, "") : h.detail;
+  $("model").title = h.online ? h.model + size : h.detail;
 }
-if(TOKEN){ init(); } else { showLogin(); }
+let CONF = {};
+const FIELDS = {backend:"setBackend", model:"setModel", workspace:"setWorkspace", max_steps:"setSteps", ctx_chars:"setChars", thinking:"setThink"};
+async function openSettings(){
+  $("setMsg").textContent = ""; $("settings").showModal();
+  try {
+    const c = await getJSON("/api/config");
+    CONF = {...c, thinking: c.thinking ? "on" : "off"};
+    for (const [k, id] of Object.entries(FIELDS)) $(id).value = CONF[k] ?? "";
+  } catch (e) { $("setMsg").textContent = e.message; }
+}
+$("settingsBtn").onclick = $("model").onclick = openSettings;
+$("setNo").onclick = () => $("settings").close();
+$("smaller").onclick = () => setSize(SIZE - 2);
+$("bigger").onclick = () => setSize(SIZE + 2);
+$("setTest").onclick = async () => {
+  $("setMsg").textContent = "Testing…";
+  try {
+    const r = await getJSON("/api/test_backend", {json:{backend:$("setBackend").value}});
+    $("setMsg").textContent = r.online ? "It works. Serving " + (r.models.map(base).join(", ") || "a model") + "." : r.detail;
+  } catch (e) { $("setMsg").textContent = e.message; }
+};
+$("setForm").onsubmit = async e => {
+  e.preventDefault();
+  // Only what was changed. Sending everything back would pin today's model
+  // name and address, and the page would stop following the next pod.
+  const sent = {};
+  for (const [k, id] of Object.entries(FIELDS)) if ($(id).value.trim() !== String(CONF[k] ?? "")) sent[k] = $(id).value.trim();
+  if (sent.workspace && [...FILES.values()].some(dirty)) { $("setMsg").textContent = "Save your open files before changing the workspace."; return; }
+  if (Object.keys(sent).length) {
+    try { await api("/api/config", {json:sent}); } catch (err) { $("setMsg").textContent = err.message; return; }
+    if (sent.thinking) $("thinkBtn").setAttribute("aria-pressed", sent.thinking === "on");
+    if (sent.workspace) { [...FILES.keys()].forEach(dropTab); OPEN.clear(); refreshTree("."); countChanges(); sock?.close(); }
+    checkModel(); toast("Settings saved");
+  }
+  $("settings").close();
+};
+
+// ---- go ---------------------------------------------------------------------------------------
+let started = false;
+async function init(){
+  refreshTree(); loadActions(); checkModel(); countChanges();
+  if (started) return;
+  started = true;
+  const id = store.get("qc_chat"), old = store.get("qc_chats", []).find(c => c.id === id);
+  if (old) { chatId = id; messages = old.messages; }
+  renderAll();
+  setInterval(() => { if (!document.hidden && !turn) checkModel(); }, 20000);
+  try {
+    const c = await getJSON("/api/config");
+    $("thinkBtn").setAttribute("aria-pressed", !!c.thinking); ON_POD ||= c.on_pod;
+  } catch (e) {}
+  $("input").focus();
+}
+setSize(SIZE); drawNav();
+if (TOKEN) init(); else showLogin();
 </script>
-<!-- Load Monaco Editor -->
-<script src="https://unpkg.com/monaco-editor@latest/min/vs/loader.min.js"></script>
-<script>
-// Configure Monaco base path
-window.MonacoEnvironment = { getWorkerUrl: () => 'https://unpkg.com/monaco-editor@latest/min/vs/editor/editor.worker.js' };
-</script>
-<!-- Load xterm.js -->
-<script src="https://unpkg.com/xterm@5/dist/xterm.js"></script>
-<script src="https://unpkg.com/@xterm/addon-attach@5/dist/addon-attach.js"></script>
-<script src="https://unpkg.com/@xterm/addon-fit@5/dist/addon-fit.js"></script>
-<!-- Load Split.js -->
-<script src="https://cdn.jsdelivr.net/npm/@split.js/splitjs@1.0.0/dist/splitjs.min.js"></script>
 </body>
 </html>

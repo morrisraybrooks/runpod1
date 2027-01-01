@@ -30,12 +30,17 @@ import os
 import re
 import json
 import time
+import codecs
+import signal
+import asyncio
+import threading
 import fnmatch
 import shutil
 import subprocess
 import secrets
 import pathlib
 import requests
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
                                StreamingResponse, FileResponse)
@@ -80,9 +85,13 @@ GLOB_MAX_HITS = 300
 # git repo (sometimes a public one) mounted over the network — backup files
 # dropped inside it would show up in git status and could get committed.
 import hashlib
-_ws_key = hashlib.sha1(str(WORKSPACE).encode()).hexdigest()[:10]
-BACKUP_ROOT = pathlib.Path(os.environ.get("QWEN_BACKUP_DIR",
-    os.path.expanduser("~/.cache/qwen-coder/backups"))) / _ws_key
+
+def backup_root_for(workspace: pathlib.Path) -> pathlib.Path:
+    key = hashlib.sha1(str(workspace).encode()).hexdigest()[:10]
+    return pathlib.Path(os.environ.get("QWEN_BACKUP_DIR",
+        os.path.expanduser("~/.cache/qwen-coder/backups"))) / key
+
+BACKUP_ROOT = backup_root_for(WORKSPACE)
 BACKUP_DIR = BACKUP_ROOT / "undo"   # the undo stack
 REDO_DIR   = BACKUP_ROOT / "redo"   # what undo replaced, so nothing is ever lost
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
@@ -130,11 +139,179 @@ print(f"Undo backups: {BACKUP_ROOT}")
 
 app = FastAPI()
 
+# ------------------------------------------------------------------ added folders
+# A person can add a folder from elsewhere on this machine. It appears in the
+# workspace as a link, so every tool and shell command works on it as usual.
+# The link alone grants nothing: safe_path follows only links listed in this
+# file, which only the page's Add button writes.
+FOLDERS_FILE = os.environ.get("QWEN_FOLDERS_FILE",
+    os.path.expanduser("~/.config/qwen-coder-folders.json"))
+ON_POD = bool(os.environ.get("RUNPOD_POD_ID"))
+ADDED = {}              # name in the workspace -> real folder
+
+
+def _folders_file() -> dict:
+    try:
+        with open(FOLDERS_FILE) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_added():
+    ADDED.clear()
+    for name, target in (_folders_file().get(str(WORKSPACE)) or {}).items():
+        link, target = WORKSPACE / name, pathlib.Path(target)
+        if link.is_symlink() and target.is_dir() and link.resolve() == target:
+            ADDED[name] = target
+
+
+def save_added():
+    d = _folders_file()
+    d[str(WORKSPACE)] = {n: str(t) for n, t in ADDED.items()}
+    os.makedirs(os.path.dirname(FOLDERS_FILE) or ".", exist_ok=True)
+    with open(FOLDERS_FILE, "w") as f:
+        json.dump(d, f, indent=1)
+
+
+def not_added(p: pathlib.Path):
+    """Moving or deleting an added folder would do it to the real one."""
+    if p in ADDED.values():
+        raise ValueError("that folder was added from elsewhere on this computer. "
+                         "The person can take it off the list from its menu in Files")
+
+
+def op_add_folder(path: str) -> str:
+    """Returns the name it got in the workspace."""
+    target = pathlib.Path(path).expanduser()
+    if not target.is_absolute() or not target.is_dir():
+        raise ValueError(f"there is no folder at {path}")
+    target = target.resolve()
+    home = pathlib.Path.home()
+    if target == home or target in home.parents:
+        raise ValueError("that is too much to add at once. Pick a folder inside it")
+    if target == WORKSPACE or WORKSPACE in target.parents:
+        raise ValueError("that folder is already in the workspace")
+    for name, t in ADDED.items():
+        if t == target:
+            return name
+    name, n = target.name, 1
+    while (WORKSPACE / name).exists() or (WORKSPACE / name).is_symlink():
+        n += 1
+        name = f"{target.name} {n}"
+    (WORKSPACE / name).symlink_to(target)
+    ADDED[name] = target
+    save_added()
+    # If the workspace is itself a repo, keep the link out of its commits.
+    exclude = WORKSPACE / ".git" / "info" / "exclude"
+    if exclude.parent.is_dir():
+        with open(exclude, "a") as f:
+            f.write(f"\n/{name}\n")
+    return name
+
+
+def op_remove_folder(name: str) -> str:
+    """Take an added folder off the list. The folder itself is not touched."""
+    if name not in ADDED:
+        raise ValueError(f"{name} is not an added folder")
+    link = WORKSPACE / name
+    if link.is_symlink():
+        link.unlink()
+    del ADDED[name]
+    save_added()
+    return f"removed {name} from the list. The folder itself is unchanged"
+
+
+load_added()
+
+# Searching the computer. Names only, for the person choosing a folder: the
+# model has no tool for it. The system's own folders are left out, as are
+# hidden ones, but typing a path that starts with / or ~ reaches anything.
+NOT_SEARCHED = {"/proc", "/sys", "/dev", "/run", "/tmp", "/boot", "/snap", "/usr",
+                "/lib", "/lib64", "/bin", "/sbin", "/lost+found", "/var/lib", "/var/cache"}
+REMOTE_FS = {"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "autofs"}
+DISK_KEEP = 300         # seconds a listing is reused
+DISK_MAX = 600_000      # names held at most
+_disk = {"at": 0.0, "rows": []}
+_disk_lock = threading.Lock()
+
+
+def _remote_mounts():
+    """Network drives: walking one can take hours, or hang."""
+    try:
+        with open("/proc/mounts") as f:
+            rows = [line.split() for line in f]
+        return {r[1].replace("\\040", " ") for r in rows if r[2] in REMOTE_FS}
+    except (OSError, IndexError):
+        return set()
+
+
+def disk_names(top="/"):
+    """[(kind, path)] for everything worth searching, nearest first, starting
+    with the home folder. Kept for a few minutes."""
+    from collections import deque
+    with _disk_lock:
+        if _disk["rows"] and time.time() - _disk["at"] < DISK_KEEP:
+            return _disk["rows"]
+        skip = NOT_SEARCHED | _remote_mounts()
+        home = str(pathlib.Path.home())
+        rows, seen, todo = [], set(), deque([home, top])
+        while todo and len(rows) < DISK_MAX:
+            at = todo.popleft()
+            if at in seen:
+                continue
+            seen.add(at)
+            try:
+                with os.scandir(at) as it:
+                    for e in it:
+                        if e.name.startswith(".") or e.path in skip or e.path == home:
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            if e.name not in SKIP_DIRS:
+                                rows.append(("dir", e.path))
+                                todo.append(e.path)
+                        elif e.is_file(follow_symlinks=False):
+                            rows.append(("file", e.path))
+            except OSError:
+                continue
+        _disk.update(at=time.time(), rows=rows)
+        return rows
+
+
+def find_on_disk(q: str, limit: int = 100):
+    q = q.strip()
+    if q.startswith(("/", "~")):            # a path: complete it
+        typed = os.path.expanduser(q)
+        at, part = os.path.split(typed)
+        found = []
+        try:
+            with os.scandir(at or "/") as it:
+                found = [("dir" if e.is_dir() else "file", e.path) for e in it
+                         if e.name.lower().startswith(part.lower())]
+        except OSError:
+            pass
+        found.sort(key=lambda r: (r[0] != "dir", r[1].lower()))
+        if not part and os.path.isdir(typed):
+            found.insert(0, ("dir", typed.rstrip("/") or "/"))
+    else:
+        low = q.lower()
+        if not low:
+            return []
+        found = [r for r in disk_names() if low in r[1][r[1].rfind("/") + 1:].lower()]
+        def rank(r):
+            n = r[1][r[1].rfind("/") + 1:].lower()
+            return (n != low, r[0] != "dir", not n.startswith(low), r[1].count("/"), r[1].lower())
+        found.sort(key=rank)
+    return [{"name": os.path.basename(path) or path, "path": path, "type": kind}
+            for kind, path in found[:limit]]
+
+
 # ------------------------------------------------------------------ helpers
 def safe_path(rel: str) -> pathlib.Path:
     """Resolve rel inside WORKSPACE; refuse to escape it."""
     p = (WORKSPACE / rel).resolve()
-    if p != WORKSPACE and WORKSPACE not in p.parents:
+    if not any(p == top or top in p.parents for top in (WORKSPACE, *ADDED.values())):
         raise ValueError(f"path escapes workspace: {rel}")
     return p
 
@@ -183,16 +360,29 @@ def looks_binary(p: pathlib.Path) -> bool:
 
 def walk_files(root: pathlib.Path):
     """Every file under root, skipping noisy directories."""
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+    for dirpath, dirnames, filenames in walk_tree(root):
         for name in filenames:
             yield pathlib.Path(dirpath) / name
 
+def walk_tree(root: pathlib.Path):
+    """os.walk without the noise, and into added folders, which are links
+    that os.walk lists but does not enter."""
+    tops = [root] + ([root / n for n in ADDED] if root == WORKSPACE else [])
+    for top in tops:
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            yield dirpath, dirnames, filenames
+
 def rel(p: pathlib.Path) -> str:
-    try:
-        return str(p.relative_to(WORKSPACE))
-    except ValueError:
-        return str(p)
+    """The path as the workspace shows it. Never absolute for a file inside an
+    added folder: backups are stored under this path."""
+    for top, name in [(WORKSPACE, "")] + sorted(
+            ((t, n) for n, t in ADDED.items()), key=lambda x: -len(str(x[0]))):
+        try:
+            return str(pathlib.Path(name) / p.relative_to(top))
+        except ValueError:
+            continue
+    return str(p)
 
 def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
     """Copy p into the undo stack before it is changed. Returns a note."""
@@ -213,14 +403,23 @@ def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
     except Exception as e:
         return f" (backup failed: {e})"
 
+# A backup is "<file name>.<when it was taken>". That time decides what is
+# newest. The file's own modified time cannot: copy2 keeps the ORIGINAL's, so
+# an old file changed a second ago sorted below a young one changed an hour
+# ago, and undo put back the wrong file.
+BACKUP_NAME = re.compile(r"^(.*)\.(\d{8}-\d{6}(?:-\d{3})?(?:-\d{2})?)$")
+
 def backup_versions(relpath: str, into: pathlib.Path = None):
     """Newest-first list of backup files for one workspace path."""
     dest = (into or BACKUP_DIR) / relpath
     if not dest.parent.is_dir():
         return []
-    hits = [c for c in dest.parent.iterdir()
-            if c.is_file() and c.name.startswith(dest.name + ".")]
-    return sorted(hits, key=lambda c: c.stat().st_mtime, reverse=True)
+    hits = []
+    for c in dest.parent.iterdir():
+        m = BACKUP_NAME.match(c.name)
+        if m and m.group(1) == dest.name and c.is_file():
+            hits.append((m.group(2), c))
+    return [c for _, c in sorted(hits, reverse=True)]
 
 # Files read during the current turn. write_file will not blindly overwrite
 # a file the model has not looked at — a small model's favourite way to
@@ -258,7 +457,6 @@ def backend_ctx_tokens(default=8192):
     url = current_backend()
     if url in _CTX_CACHE:
         return _CTX_CACHE[url]
-    n = default
     try:
         import urllib.request
         props = url.rstrip("/")
@@ -266,9 +464,13 @@ def backend_ctx_tokens(default=8192):
             props = props[:-3]
         with urllib.request.urlopen(props.rstrip("/") + "/props", timeout=10) as r:
             d = json.loads(r.read().decode("utf-8", "replace"))
-        n = int(d.get("default_generation_settings", {}).get("n_ctx") or default)
+        n = int(d.get("default_generation_settings", {}).get("n_ctx") or 0)
     except Exception:
-        pass            # a backend that will not say keeps the safe default
+        n = 0
+    if n <= 0:
+        # Not remembered: a pod still loading its model says nothing yet, and
+        # caching the fallback would trim every later chat to a tiny history.
+        return default
     _CTX_CACHE[url] = n
     return n
 
@@ -525,16 +727,50 @@ def tool_write_file(path: str, content: str) -> str:
     READ_THIS_TURN.add(str(p))
     return f"wrote {len(content)} bytes to {path}{note}"
 
+# Shell commands in progress, by the thread running them, so that pressing
+# Stop ends the command as well as the reply.
+_RUNNING = {}
+
+
+def kill_group(proc):
+    """End a command and everything it started."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def run_command(command: str, timeout: int = BASH_TIMEOUT):
+    """Run one shell command in the workspace. Returns (code, stdout, stderr).
+
+    The command gets its own process group. Killing only the shell on a
+    timeout leaves its children holding the output pipe open, and the call
+    then never returns.
+    """
+    proc = subprocess.Popen(command, shell=True, cwd=str(WORKSPACE),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace",
+                            start_new_session=True)
+    me = threading.get_ident()
+    _RUNNING[me] = proc
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out or "", err or ""
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        proc.communicate()
+        raise
+    finally:
+        _RUNNING.pop(me, None)
+
+
 def tool_run_bash(command: str) -> str:
     try:
-        r = subprocess.run(
-            command, shell=True, cwd=str(WORKSPACE),
-            capture_output=True, text=True, timeout=BASH_TIMEOUT,
-        )
-        out = (r.stdout or "") + (r.stderr or "")
+        code, out, err = run_command(command)
+        out += err
         if len(out) > 8000:
             out = out[:2000] + "\n(... middle trimmed ...)\n" + out[-6000:]
-        return f"(exit {r.returncode})\n{out}" if out else f"(exit {r.returncode}, no output)"
+        return f"(exit {code})\n{out}" if out else f"(exit {code}, no output)"
     except subprocess.TimeoutExpired:
         return f"(command timed out after {BASH_TIMEOUT}s)"
     except Exception as e:
@@ -785,6 +1021,7 @@ def tool_delete_path(path: str, recursive: bool = False) -> str:
         p = safe_path(path)
         if p == WORKSPACE:
             raise ValueError("the workspace itself cannot be deleted")
+        not_added(p)
         if not p.exists():
             raise ValueError(f"no such file or folder: {path}")
         if p.is_dir() and not recursive and any(p.iterdir()):
@@ -1144,39 +1381,112 @@ def config_get(request: Request):
     return {"model": current_model(), "workspace": str(WORKSPACE),
             "backend": current_backend(), "max_steps": MAX_STEPS,
             "thinking": THINKING_DEFAULT, "port": PORT,
-            "ctx_chars": CTX_CHARS}
+            "ctx_chars": CTX_CHARS, "on_pod": ON_POD}
+
+
+def _as_bool(v) -> bool:
+    # bool("off") is True, which is how choosing "off" used to turn it on.
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "on", "true", "yes")
+    return bool(v)
+
+
+def _as_count(body, key, low):
+    try:
+        n = int(body[key])
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{key} must be a whole number")
+    if n < low:
+        raise HTTPException(400, f"{key} must be at least {low}")
+    return n
 
 
 @app.post("/api/config")
 async def config_post(request: Request):
-    """Save settings."""
+    """Change settings on the running server. Only the keys sent are touched,
+    and nothing is changed unless all of them are valid."""
     check_auth(request)
-    global MAX_STEPS, CTX_CHARS, PORT, THINKING_DEFAULT, WORKSPACE, MODEL
+    global MAX_STEPS, CTX_CHARS, THINKING_DEFAULT, WORKSPACE, MODEL
+    global BACKUP_ROOT, BACKUP_DIR, REDO_DIR
     body = await request.json()
-    
-    if "max_steps" in body and body["max_steps"] is not None:
-        MAX_STEPS = body["max_steps"]
-    if "ctx_chars" in body and body["ctx_chars"] is not None:
-        CTX_CHARS = body["ctx_chars"]
-    if "port" in body and body["port"] is not None:
-        PORT = body["port"]
-    if "thinking" in body:
-        THINKING_DEFAULT = body["thinking"]
-    if "workspace" in body and body["workspace"]:
-        WORKSPACE = pathlib.Path(body["workspace"]).resolve()
-    if "model" in body and body["model"] is not None:
-        MODEL = body["model"]
-    if "backend" in body and body["backend"] is not None:
-        # Write to BACKEND_FILE so current_backend() picks it up
+    body = {k: v for k, v in body.items() if v is not None}
+
+    steps = _as_count(body, "max_steps", 1) if "max_steps" in body else None
+    chars = _as_count(body, "ctx_chars", 4000) if "ctx_chars" in body else None
+    workspace = None
+    if body.get("workspace"):
+        workspace = pathlib.Path(str(body["workspace"])).expanduser().resolve()
+        if not workspace.is_dir():
+            raise HTTPException(400, f"there is no folder at {workspace}")
+    if "backend" in body:
+        url = str(body["backend"]).strip()
+        if url and not re.match(r"https?://", url):
+            raise HTTPException(400, "the model address must start with http:// or https://")
+        # current_backend() reads this file on every request
         try:
-            with open(BACKEND_FILE, 'w') as f:
-                f.write(body["backend"])
-            # Clear the model cache since backend changed
-            _model_cache.clear()
-        except Exception as e:
-            return {"status": "error", "message": f"Failed to save backend: {e}"}
-    
+            os.makedirs(os.path.dirname(BACKEND_FILE) or ".", exist_ok=True)
+            with open(BACKEND_FILE, "w") as f:
+                f.write(url)
+        except OSError as e:
+            raise HTTPException(500, f"could not save the model address: {e}")
+        _model_cache.clear()
+
+    if steps is not None:
+        MAX_STEPS = steps
+    if chars is not None:
+        CTX_CHARS = chars
+    if "thinking" in body:
+        THINKING_DEFAULT = _as_bool(body["thinking"])
+    if "model" in body:
+        MODEL = str(body["model"]).strip()
+    if workspace is not None and workspace != WORKSPACE:
+        WORKSPACE = workspace
+        BACKUP_ROOT = backup_root_for(WORKSPACE)
+        BACKUP_DIR = BACKUP_ROOT / "undo"
+        REDO_DIR = BACKUP_ROOT / "redo"
+        load_added()
     return {"status": "ok", "message": "Settings saved"}
+
+
+def probe_backend(url: str):
+    """Ask one model server what it is serving. Never raises."""
+    try:
+        r = requests.get(url.rstrip("/") + "/models", timeout=6)
+    except requests.RequestException:
+        return {"online": False, "detail": "Nothing is answering at that address."}
+    if r.status_code == 503:
+        return {"online": False, "detail": "The model is still loading."}
+    if r.status_code >= 400:
+        return {"online": False, "detail": f"The server answered with error {r.status_code}."}
+    try:
+        data = r.json()
+        items = data.get("data") or data.get("models") or []
+        names = [i.get("id") or i.get("model") or i.get("name") for i in items]
+    except Exception:
+        return {"online": False, "detail": "Something answered, but it is not a model server."}
+    return {"online": True, "models": [n for n in names if n], "detail": ""}
+
+
+@app.get("/api/health")
+def health(request: Request):
+    """Whether the model is answering right now, for the light in the header."""
+    check_auth(request)
+    got = probe_backend(current_backend())
+    if got["online"]:
+        got["model"] = MODEL or (got["models"] or ["local-model"])[0]
+        got["ctx_tokens"] = _CTX_CACHE.get(current_backend()) or backend_ctx_tokens(0)
+    return got
+
+
+@app.post("/api/test_backend")
+async def test_backend(request: Request):
+    """Try a model address from HERE. The browser cannot: localhost means a
+    different machine there, and the model server sends no CORS headers."""
+    check_auth(request)
+    url = str((await request.json()).get("backend") or "").strip()
+    if not re.match(r"https?://", url):
+        raise HTTPException(400, "the model address must start with http:// or https://")
+    return await run_in_threadpool(probe_backend, url)
 
 
 @app.post("/api/shell")
@@ -1185,23 +1495,12 @@ async def shell(request: Request):
     check_auth(request)
     body = await request.json()
     cmd = body.get("command", "")
-    
+
     if not cmd or not isinstance(cmd, str):
         raise HTTPException(400, "Missing or invalid command")
-    
-    # Security: only allow commands in the workspace
-    # For now, we allow any command but with a warning about security
-    # In production, you might want to restrict this further
     try:
-        result = subprocess.run(
-            cmd, shell=True, cwd=str(WORKSPACE),
-            capture_output=True, text=True, timeout=BASH_TIMEOUT
-        )
-        return {
-            "output": result.stdout,
-            "error": result.stderr,
-            "returncode": result.returncode
-        }
+        code, out, err = await run_in_threadpool(run_command, cmd)
+        return {"output": out, "error": err, "returncode": code}
     except subprocess.TimeoutExpired:
         return {"error": "Command timed out after " + str(BASH_TIMEOUT) + " seconds", "returncode": -1}
     except Exception as e:
@@ -1245,25 +1544,59 @@ def tree_rows(path=".", depth=3, _level=0):
         except OSError:
             continue
         rel_path = entry.name if path in (".", "") else f"{path.rstrip('/')}/{entry.name}"
+        try:
+            size = None if is_dir else entry.stat().st_size
+        except OSError:
+            size = None         # a broken link is still worth showing
         row = {"name": entry.name,
                "path": rel_path,
                "type": "dir" if is_dir else "file",
-               "size": None if is_dir else entry.stat().st_size}
-        if is_dir and _level + 1 < depth:
+               "size": size}
+        linked = entry.is_symlink()
+        if path in (".", "") and entry.name in ADDED:
+            row["added"] = str(ADDED[entry.name])
+            linked = False
+        # Other links wait to be opened: one can lead back to its own parent.
+        # .git and node_modules hold thousands of files nobody is looking
+        # for. They are listed, and the page fetches their insides on demand.
+        if is_dir and _level + 1 < depth and not linked and entry.name not in SKIP_DIRS:
             try:
                 row["children"] = tree_rows(rel_path, depth, _level + 1)
-            except OSError:
+            except (OSError, ValueError):   # unreadable, or links outside
                 row["children"] = []
         rows.append(row)
     rows.sort(key=lambda r: (r["type"] != "dir", r["name"].lower()))
     return rows
 
 
+def find_names(q: str, limit: int = 200):
+    """Files and folders anywhere in the workspace whose name contains q.
+    With a slash in q, the whole path is matched instead. Best matches first:
+    the exact name, then names that start with q, then the rest."""
+    q = q.strip().lower()
+    hits = []
+    if not q:
+        return hits
+    for dirpath, dirnames, filenames in walk_tree(WORKSPACE):
+        at = pathlib.Path(dirpath)
+        for names, kind in ((dirnames, "dir"), (filenames, "file")):
+            for name in names:
+                path = rel(at / name)
+                if q in (path if "/" in q else name).lower():
+                    hits.append({"name": name, "path": path, "type": kind})
+    def rank(h):
+        n = h["name"].lower()
+        return (n != q, not n.startswith(q), h["path"].count("/"), h["path"].lower())
+    return sorted(hits, key=rank)[:limit]
+
+
 def op_mkdir(path: str) -> str:
     p = safe_path(path)
     if p == WORKSPACE:
         raise ValueError("that is the workspace itself")
-    p.mkdir(parents=True, exist_ok=True)
+    if p.is_dir():
+        return f"folder {path} was already there"
+    p.mkdir(parents=True)
     return f"created folder {path}"
 
 
@@ -1283,6 +1616,7 @@ def op_rename(path: str, to: str) -> str:
     dst = safe_path(to)          # raises if `to` escapes the workspace
     if src == WORKSPACE or dst == WORKSPACE:
         raise ValueError("that is the workspace itself")
+    not_added(src)
     if not src.exists():
         raise ValueError(f"no such file or folder: {path}")
     if dst.exists():
@@ -1300,6 +1634,7 @@ def op_duplicate(path: str) -> str:
         raise ValueError(f"no such file or folder: {path}")
     if src == WORKSPACE:
         raise ValueError("that is the workspace itself")
+    not_added(src)
     stem, suffix = src.stem, src.suffix
     n = 1
     while True:
@@ -1320,6 +1655,7 @@ def op_delete(path: str) -> str:
     p = safe_path(path)
     if p == WORKSPACE:
         raise ValueError("the workspace itself cannot be deleted")
+    not_added(p)
     if not p.exists():
         raise ValueError(f"no such file or folder: {path}")
     if p.is_file():
@@ -1352,6 +1688,35 @@ def tree2(request: Request, path: str = ".", depth: int = 3):
         return JSONResponse({"path": path, "rows": tree_rows(path, max(1, min(depth, 6)))})
     except Exception as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/find")
+def api_find(request: Request, q: str = ""):
+    check_auth(request)
+    return {"rows": find_names(q)}
+
+
+@app.get("/api/computer")
+def api_computer(request: Request, q: str = ""):
+    """Search this machine for a folder to add."""
+    check_auth(request)
+    return {"rows": find_on_disk(q)}
+
+
+@app.post("/api/folders/add")
+async def api_add_folder(request: Request):
+    check_auth(request)
+    path = str((await request.json()).get("path") or "")
+    try:
+        return {"ok": True, "name": op_add_folder(path)}
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/folders/remove")
+async def api_remove_folder(request: Request):
+    check_auth(request)
+    return _op_endpoint(op_remove_folder, str((await request.json()).get("name") or ""))
 
 
 def _op_endpoint(fn, *args):
@@ -1419,11 +1784,30 @@ async def api_upload(request: Request, path: str = ".", name: str = ""):
         raise HTTPException(400, str(e))
 
 
+def _zip_response(folder: pathlib.Path):
+    import tempfile, zipfile
+    from starlette.background import BackgroundTask
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+            for f in walk_files(folder):
+                if f.is_file() and not f.is_symlink():
+                    z.write(f, pathlib.Path(folder.name) / f.relative_to(folder))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return FileResponse(tmp, filename=folder.name + ".zip",
+                        background=BackgroundTask(os.unlink, tmp))
+
+
 @app.get("/api/download")
 def api_download(request: Request, path: str):
     check_auth(request)
     try:
         p = safe_path(path)
+        if p.is_dir():
+            return _zip_response(p)
         if not p.is_file():
             raise HTTPException(404, f"no such file: {path}")
         return FileResponse(p, filename=p.name)
@@ -1433,27 +1817,58 @@ def api_download(request: Request, path: str):
         raise HTTPException(400, str(e))
 
 
+def _stamp(p: pathlib.Path) -> str:
+    return str(p.stat().st_mtime_ns)
+
+
 @app.get("/api/file")
-def get_file(request: Request, path: str):
+def get_file(request: Request, path: str, edit: int = 0):
+    """Read one file. With edit=1 it is for the editor, which will write back
+    what it was given: so anything that would not survive the round trip is
+    refused instead of being shown damaged and then saved that way."""
     check_auth(request)
     try:
         p = safe_path(path)
         if not p.is_file():
+            if edit:
+                raise HTTPException(404, f"{path} is not there any more")
             return PlainTextResponse(f"(no such file: {path})")
-        return PlainTextResponse(p.read_text(errors="replace"))
+        if not edit:
+            return PlainTextResponse(p.read_text(errors="replace"))
+        if p.stat().st_size > 5_000_000:
+            raise HTTPException(413, f"{path} is too big to edit here")
+        stamp = _stamp(p)
+        raw = p.read_bytes()
+        try:
+            if b"\0" in raw:
+                raise ValueError
+            text = raw.decode("utf-8")
+        except ValueError:
+            raise HTTPException(415, f"{path} is not a text file, so it can't be edited here")
+        return PlainTextResponse(text, headers={"x-file-stamp": stamp})
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, str(e))
 
 @app.post("/api/file")
 async def put_file(request: Request):
+    """Save one file. When the page says which version it opened ("stamp"),
+    a file that has changed since is not overwritten."""
     check_auth(request)
     body = await request.json()
     try:
         p = safe_path(body["path"])
+        seen = body.get("stamp")
+        if seen and p.is_file() and _stamp(p) != seen:
+            raise HTTPException(409, f"{body['path']} has changed since you opened it")
         note = backup(p)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(body.get("content", ""))
-        return PlainTextResponse(f"saved {body['path']}{note}")
+        p.write_bytes(body.get("content", "").encode("utf-8"))
+        return PlainTextResponse(f"saved {body['path']}{note}",
+                                 headers={"x-file-stamp": _stamp(p)})
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(400, str(e))
 
@@ -1464,7 +1879,7 @@ def list_backups(request: Request):
     items = []
     if BACKUP_DIR.is_dir():
         for f in walk_files(BACKUP_DIR):
-            m = re.match(r"^(.*)\.(\d{8}-\d{6}(?:-\d{3})?(?:-\d{2})?)$", f.name)
+            m = BACKUP_NAME.match(f.name)
             if not m:
                 continue
             try:
@@ -1474,7 +1889,7 @@ def list_backups(request: Request):
             orig = orig[2:] if orig.startswith("./") else orig
             items.append({"path": orig, "when": m.group(2),
                           "mtime": f.stat().st_mtime, "bytes": f.stat().st_size})
-    items.sort(key=lambda i: i["mtime"], reverse=True)
+    items.sort(key=lambda i: i["when"], reverse=True)
     return {"backups": items[:200]}
 
 @app.post("/api/undo")
@@ -1520,9 +1935,32 @@ def stream_completion(messages, thinking=None):
     if not (THINKING_DEFAULT if thinking is None else thinking):
         # Qwen3 and friends read this out of the chat template.
         payload["chat_template_kwargs"] = {"enable_thinking": False}
-    r = requests.post(f"{current_backend()}/chat/completions", json=payload,
-                      stream=True, timeout=600)
-    r.raise_for_status()
+    try:
+        r = requests.post(f"{current_backend()}/chat/completions", json=payload,
+                          stream=True, timeout=600)
+    except requests.ConnectionError:
+        raise RuntimeError(f"No model is answering at {current_backend()}. "
+                           "Check that the pod is running and has finished loading.")
+    # Closing matters: pressing Stop abandons this generator, and the model
+    # only stops working when its connection goes away.
+    with r:
+        yield from _read_completion(r)
+
+
+def _backend_error(r) -> str:
+    if r.status_code == 503:
+        return "The model is still loading. Try again in a minute."
+    try:
+        err = r.json().get("error")
+        why = err.get("message") if isinstance(err, dict) else err
+    except Exception:
+        why = (r.text or "")[:300]
+    return f"The model refused the request (error {r.status_code}): {why or 'no reason given'}"
+
+
+def _read_completion(r):
+    if r.status_code >= 400:
+        raise RuntimeError(_backend_error(r))
     parts = []
     thought = []
     tcs = {}   # index -> {id, name, args}
@@ -1590,23 +2028,146 @@ async def run_action(request: Request):
     if not act:
         raise HTTPException(status_code=400, detail="unknown action")
     return {"action": name, "label": act["label"],
-            "output": tool_run_bash(act["cmd"])}
+            "output": await run_in_threadpool(tool_run_bash, act["cmd"])}
+
+
+def _git(repo: pathlib.Path, *args) -> str:
+    r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(repo),
+                       capture_output=True, text=True, errors="replace", timeout=30)
+    if r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip() or "git failed")
+    return r.stdout
+
+
+def git_repos():
+    """The workspace if it is a repo, else the repos directly inside it.
+    "Get the repo" clones into a subfolder, so looking only at the top said
+    "not a git repository" to everyone who used that button."""
+    if (WORKSPACE / ".git").exists():
+        return [WORKSPACE]
+    try:
+        return sorted(d for d in WORKSPACE.iterdir() if (d / ".git").exists())
+    except OSError:
+        return []
+
+
+DIFF_MAX = 400_000      # most diff text sent to the page for one repo
+
+
+def repo_changes(repo: pathlib.Path) -> dict:
+    """Everything different from the last commit, new files included."""
+    info = {"path": rel(repo), "branch": "", "files": [], "error": ""}
+    try:
+        info["branch"] = _git(repo, "branch", "--show-current").strip() or "(no branch)"
+        try:
+            _git(repo, "rev-parse", "--verify", "-q", "HEAD")
+            base = ["HEAD"]
+        except RuntimeError:
+            base = []           # nothing committed yet
+        diff = _git(repo, "diff", "--no-ext-diff", "--no-color", *base)
+        room = DIFF_MAX
+        for part in re.split(r"(?m)^(?=diff --git )", diff):
+            if not part.strip():
+                continue
+            head = part.split("\n@@", 1)[0]
+            name = re.search(r"(?m)^\+\+\+ b/(.*?)\t?$", head) or \
+                   re.search(r"(?m)^--- a/(.*?)\t?$", head) or \
+                   re.search(r"(?m)^rename to (.*)$", head) or \
+                   re.search(r"^diff --git a/.* b/(.*)", head)
+            kind = ("deleted" if "\ndeleted file" in head else
+                    "new" if "\nnew file" in head else
+                    "renamed" if "\nrename to" in head else "changed")
+            shown = part[:max(0, room)]
+            room -= len(shown)
+            info["files"].append({"path": name.group(1) if name else "?", "kind": kind,
+                                  "diff": shown, "cut": len(shown) < len(part)})
+        for name in _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0")[:300]:
+            f = repo / name
+            if not name or not f.is_file():
+                continue
+            text, cut = "", False
+            if not f.is_symlink() and not looks_binary(f):
+                with open(f, errors="replace") as fh:
+                    body = fh.read(max(0, min(room, 60_000)) + 1)
+                cut = len(body) > max(0, min(room, 60_000))
+                room -= len(body)
+                text = "\n".join("+" + line for line in body.splitlines())
+            info["files"].append({"path": name, "kind": "new", "diff": text, "cut": cut})
+    except Exception as e:
+        info["error"] = str(e)
+    return info
+
+
+@app.get("/api/changes")
+def changes(request: Request):
+    check_auth(request)
+    return {"repos": [repo_changes(r) for r in git_repos()]}
 
 
 @app.get("/api/gitdiff")
 def gitdiff(request: Request):
     check_auth(request)
     out = []
-    for label, cmd in (("status", "git status -s -b"), ("diff", "git diff")):
-        try:
-            r = subprocess.run(cmd, shell=True, cwd=str(WORKSPACE),
-                               capture_output=True, text=True, timeout=30)
-            body = (r.stdout or "") + (r.stderr or "")
-        except Exception as e:
-            body = f"(error: {e})"
-        out.append(f"===== {label} =====\n{body.strip() or '(nothing)'}")
+    for repo in git_repos() or [WORKSPACE]:
+        for label, args in (("status", ("status", "-s", "-b")), ("diff", ("diff",))):
+            try:
+                body = _git(repo, *args)
+            except Exception as e:
+                body = f"(error: {e})"
+            out.append(f"===== {rel(repo)}: {label} =====\n{body.strip() or '(nothing)'}")
     text = "\n\n".join(out)
     return PlainTextResponse(text[-40000:])
+
+
+PING_EVERY = 15         # seconds
+
+
+async def stream_turn(gen, every=PING_EVERY):
+    """Run one turn in its own thread and pass its lines on as they come.
+
+    Two things a plain generator could not do. A quiet stretch sends a
+    "ping" line, because the Runpod proxy drops a connection that stays
+    silent for about 100 seconds and a long prompt or a slow build easily
+    does. And when the page goes away or Stop is pressed, the turn ends and
+    takes its running command with it.
+    """
+    loop = asyncio.get_running_loop()
+    queue = asyncio.Queue()
+    stop = threading.Event()
+
+    def put(item):
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            stop.set()          # the server is shutting down
+
+    def work():
+        try:
+            for line in gen:
+                if stop.is_set():
+                    break
+                put(line)
+        finally:
+            gen.close()
+            put(None)
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    try:
+        while True:
+            try:
+                line = await asyncio.wait_for(queue.get(), every)
+            except asyncio.TimeoutError:
+                yield json.dumps({"type": "ping"}) + "\n"
+                continue
+            if line is None:
+                break
+            yield line
+    finally:
+        stop.set()
+        proc = _RUNNING.get(worker.ident)
+        if proc:
+            kill_group(proc)
 
 
 @app.post("/api/chat")
@@ -1628,6 +2189,11 @@ async def chat(request: Request):
                 break
             except Exception:
                 pass
+
+    if ADDED:
+        sysprompt += ("\n\nFolders the person added from their computer, by their name in the "
+                      "workspace: " + ", ".join(sorted(ADDED)) + ". These are their real "
+                      "files, not copies.")
 
     def gen():
         READ_THIS_TURN.clear()
@@ -1672,6 +2238,9 @@ async def chat(request: Request):
                         "further. Either call a tool now, or give your answer now."})
                     continue
                 messages.append(final)
+                # Each message goes to the page as it is made, so a turn that
+                # is stopped or fails halfway is still remembered.
+                yield json.dumps({"type": "message", "message": final}) + "\n"
                 if not calls:
                     break
                 for call in calls:
@@ -1688,6 +2257,8 @@ async def chat(request: Request):
                         looping = True
                         break
                     _warn = guard.check(fn, _peek)
+                    yield json.dumps({"type": "tool_start", "tool": fn,
+                                      "args": _peek, "step": steps}) + "\n"
                     try:
                         args = json.loads(call["function"].get("arguments") or "{}")
                     except Exception as e:
@@ -1717,6 +2288,7 @@ async def chat(request: Request):
                     messages.append({"role": "tool",
                                      "tool_call_id": call.get("id", ""),
                                      "content": result})
+                    yield json.dumps({"type": "message", "message": messages[-1]}) + "\n"
                 if looping:
                     break
             else:
@@ -1730,56 +2302,101 @@ async def chat(request: Request):
         except Exception as e:
             yield json.dumps({"type": "error", "error": str(e)}) + "\n"
 
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
+    return StreamingResponse(stream_turn(gen()), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+def _set_size(fd, rows, cols):
+    import fcntl, struct, termios
+    size = struct.pack("HHHH", max(2, min(int(rows), 500)), max(2, min(int(cols), 1000)), 0, 0)
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, size)
+
+
+async def _readable(fd):
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+    loop.add_reader(fd, lambda: ready.done() or ready.set_result(None))
+    try:
+        await ready
+    finally:
+        loop.remove_reader(fd)
 
 
 @app.websocket("/api/terminal_ws")
 async def terminal_ws(websocket: WebSocket):
-    """WebSocket endpoint for terminal I/O."""
-    await check_auth_ws(websocket)
-    await websocket.accept()
-    
-    # Spawn a shell process
-    proc = subprocess.Popen(
-        ["/bin/bash"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        cwd=str(WORKSPACE),
-        bufsize=0,
-        preexec_fn=os.setpgrp if hasattr(os, 'setpgrp') else None
-    )
-    
+    """A real terminal: bash on a pseudo-terminal, so colours, Ctrl+C, tab
+    completion and full-screen programs work.
+
+    The page sends JSON: {"type":"input","data":...} or
+    {"type":"resize","rows":..,"cols":..}. Output goes back as plain text.
+    """
     try:
-        while True:
-            try:
-                # Read from websocket (client -> server)
-                data = await websocket.receive_text()
-                if data == "CLOSE":
-                    break
-                # Send to shell
-                proc.stdin.write(data.encode() + b'\n')
-                proc.stdin.flush()
-            except WebSocketDisconnect:
-                break
-            except Exception as e:
-                await websocket.send_text(f"\nError receiving data: {e}\n")
-                continue
-            
-            # Read from shell and send to websocket
-            try:
-                line = proc.stdout.readline()
-                if line:
-                    await websocket.send_text(line.decode())
-            except Exception as e:
-                await websocket.send_text(f"\nError reading from shell: {e}\n")
-                break
+        await check_auth_ws(websocket)
+    except WebSocketDisconnect:
+        return
+    await websocket.accept()
+    import fcntl, pty, termios
+    master, slave = pty.openpty()
+    try:
+        _set_size(master, 24, 80)
+        proc = subprocess.Popen(
+            ["/bin/bash", "-i"], stdin=slave, stdout=slave, stderr=slave,
+            cwd=str(WORKSPACE), env={**os.environ, "TERM": "xterm-256color"},
+            start_new_session=True,
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    except Exception as e:
+        os.close(master)
+        await websocket.send_text(f"Could not start a shell: {e}\r\n")
+        await websocket.close()
+        return
     finally:
-        proc.terminate()
+        os.close(slave)
+
+    async def shell_to_page():
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+        while True:
+            await _readable(master)
+            try:
+                data = os.read(master, 65536)
+            except OSError:         # how Linux reports that the shell exited
+                return
+            if not data:
+                return
+            await websocket.send_text(decode(data))
+
+    async def page_to_shell():
+        while True:
+            msg = json.loads(await websocket.receive_text())
+            if msg.get("type") == "resize":
+                _set_size(master, msg["rows"], msg["cols"])
+            elif msg.get("type") == "input":
+                data = str(msg.get("data", "")).encode("utf-8", "replace")
+                while data:
+                    data = data[await asyncio.to_thread(os.write, master, data[:1024]):]
+
+    jobs = [asyncio.create_task(shell_to_page()), asyncio.create_task(page_to_shell())]
+    try:
+        await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for sig in (signal.SIGHUP, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                await asyncio.to_thread(proc.wait, 2)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+        os.close(master)
         try:
-            proc.wait(timeout=5)
-        except:
-            proc.kill()
+            await websocket.close()
+        except RuntimeError:
+            pass                    # the page closed it first
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ def load(ws, backups):
     os.environ["QWEN_WORKSPACE"] = str(ws)
     os.environ["QWEN_BACKUP_DIR"] = str(backups)
     os.environ["QWEN_TOKEN"] = "testtoken"
+    os.environ["QWEN_FOLDERS_FILE"] = str(backups.parent / "folders.json")
     spec = importlib.util.spec_from_file_location("srv", ROOT / "server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -270,7 +271,8 @@ def main():
     sent = {}
     class FakeStream:
         status_code = 200
-        def raise_for_status(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
         def iter_lines(self):
             return [b'data: {"choices":[{"delta":{"content":"hi"}}]}', b'data: [DONE]']
     def fake_post(url, json=None, stream=None, timeout=None):
@@ -383,6 +385,128 @@ def main():
             check("/api/run checks the token",
                   "check_auth" in inspect.getsource(r.endpoint))
     check("/api/run is registered on the app", found)
+
+    # ---- settings -----------------------------------------------------
+    from fastapi.testclient import TestClient as _TC
+    import threading as _th, time as _t
+    _c, _h = _TC(m.app), {"x-token": m.TOKEN}
+    ws.mkdir(parents=True, exist_ok=True)
+    m.BACKEND_FILE = str(tmp / "backend")
+    kept = (m.MAX_STEPS, m.THINKING_DEFAULT, m.WORKSPACE)
+    m.THINKING_DEFAULT = True
+    _c.post("/api/config", json={"thinking": "off"}, headers=_h)
+    check("thinking 'off' really turns it off", m.THINKING_DEFAULT is False)
+    r = _c.post("/api/config", json={"max_steps": 7, "workspace": "/no/such"}, headers=_h)
+    check("a missing workspace is refused", r.status_code == 400, r.status_code)
+    check("and nothing else in that request is applied", m.MAX_STEPS == kept[0])
+    check("settings that were not sent leave the model address alone",
+          not pathlib.Path(m.BACKEND_FILE).exists())
+    m.MAX_STEPS, m.THINKING_DEFAULT, _ = kept
+
+    # ---- the editor's read and save ------------------------------------
+    (ws / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+    (ws / "latin.txt").write_bytes(b"caf\xe9\n")
+    r = _c.get("/api/file?edit=1&path=crlf.txt", headers=_h)
+    check("line endings reach the editor untouched", r.content == b"a\r\nb\r\n", r.content)
+    seen = r.headers["x-file-stamp"]
+    check("text that would be damaged by a save is refused",
+          _c.get("/api/file?edit=1&path=latin.txt", headers=_h).status_code == 415)
+    check("a missing file is an error, not a file saying so",
+          _c.get("/api/file?edit=1&path=gone.txt", headers=_h).status_code == 404)
+    (ws / "crlf.txt").write_text("changed by someone else")
+    r = _c.post("/api/file", json={"path": "crlf.txt", "content": "mine", "stamp": seen}, headers=_h)
+    check("saving over a newer version is refused",
+          r.status_code == 409 and "someone else" in (ws / "crlf.txt").read_text())
+
+    # ---- undo picks the last WRITE, not the youngest file ----------------
+    (ws / "young.txt").write_text("young")
+    (ws / "old.txt").write_text("old")
+    os.utime(ws / "old.txt", (1, 1))
+    _c.post("/api/file", json={"path": "young.txt", "content": "x"}, headers=_h)
+    _t.sleep(0.005)
+    _c.post("/api/file", json={"path": "old.txt", "content": "x"}, headers=_h)
+    r = _c.post("/api/undo", json={}, headers=_h).json()
+    check("undo puts back the file written last", r.get("path") == "old.txt", r)
+
+    # ---- a link that leads outside does not take the file list with it ----
+    (ws / "out").symlink_to("/usr")
+    (ws / "broken").symlink_to("/no/such/file")
+    names = [r["name"] for r in m.tree_rows(".")]
+    check("the file list survives odd links", "out" in names and "broken" in names, names)
+    (ws / "out").unlink(); (ws / "broken").unlink()
+
+    # ---- search by name ----------------------------------------------------
+    (ws / "deep/er/calcs").mkdir(parents=True)
+    (ws / "deep/er/my_calc.txt").write_text("")
+    (ws / "node_modules").mkdir(); (ws / "node_modules/calc.js").write_text("")
+    hits = [h["path"] for h in m.find_names("CALC")]
+    check("search finds files and folders, best first",
+          "deep/er/calcs" in hits and hits[-1] == "deep/er/my_calc.txt", hits)
+    check("search leaves out node_modules", not any("node_modules" in h for h in hits), hits)
+    check("a slash searches the path", [h["path"] for h in m.find_names("er/my")] == ["deep/er/my_calc.txt"])
+    m.shutil.rmtree(ws / "node_modules"); m.shutil.rmtree(ws / "deep")
+
+    # ---- a folder added from elsewhere on the computer ------------------------
+    mine = tmp / "elsewhere" / "mine"
+    mine.mkdir(parents=True)
+    (mine / "a.py").write_text("needle = 1\n")
+    (ws / "sneaky").symlink_to(mine)
+    def refused(fn, *a):
+        try:
+            fn(*a)
+        except ValueError:
+            return True
+        return False
+    check("a link nobody added is still refused", refused(m.safe_path, "sneaky/a.py"))
+    (ws / "sneaky").unlink()
+    check("the home folder itself can't be added", refused(m.op_add_folder, str(pathlib.Path.home())))
+    check("nor the whole disk", refused(m.op_add_folder, "/"))
+    name = m.op_add_folder(str(mine))
+    check("an added folder is readable", "needle" in m.tool_read_file(name + "/a.py"))
+    check("grep and glob look inside it", "mine/a.py:1:" in m.tool_grep("needle")
+          and "mine/a.py" in m.tool_glob("**/*.py"))
+    check("search by name looks inside it", any(h["path"] == "mine/a.py" for h in m.find_names("a.py")))
+    m.tool_edit_file(name + "/a.py", "needle = 1", "needle = 2")
+    check("an edit changes the real file", (mine / "a.py").read_text() == "needle = 2\n")
+    check("its backup stays out of the folder", [f.name for f in mine.iterdir()] == ["a.py"],
+          list(mine.iterdir()))
+    _c.post("/api/undo", json={"path": "mine/a.py"}, headers=_h)
+    check("and undo works on it", (mine / "a.py").read_text() == "needle = 1\n")
+    for why, out in (("delete", m.tool_delete_path(name, True)), ("move", m.tool_move(name, "b")),
+                     ("duplicate", m.tool_copy_path(name))):
+        check(f"the model can't {why} the added folder itself", "refused" in out and mine.is_dir(), out)
+    m.load_added()
+    check("it is remembered after a restart", m.ADDED == {"mine": mine.resolve()}, m.ADDED)
+    m.op_remove_folder(name)
+    check("removing it leaves the real folder alone",
+          not (ws / "mine").exists() and (mine / "a.py").exists())
+    check("and closes the way in", refused(m.safe_path, str(mine / "a.py")))
+
+    # searching the disk
+    m._disk["at"] = _t.time()
+    m._disk["rows"] = [("file", "/home/me/robot.txt"), ("dir", "/srv/old/robots"), ("dir", "/home/me/robot")]
+    check("disk search puts the exact folder first",
+          [r["path"] for r in m.find_on_disk("Robot")][0] == "/home/me/robot")
+    check("a typed path is completed", [r["path"] for r in m.find_on_disk(str(mine.parent) + "/mi")] == [str(mine)])
+    m._disk.update(at=0, rows=[])
+
+    # ---- a slow turn keeps the connection awake --------------------------
+    import asyncio as _aio
+    def quiet():
+        _t.sleep(0.3)
+        yield "line\n"
+    async def collect():
+        return [x async for x in m.stream_turn(quiet(), every=0.1)]
+    got = _aio.run(collect())
+    check("silence is filled with pings", '"ping"' in got[0] and got[-1] == "line\n", got)
+
+    # ---- a timeout ends what the command started ---------------------------
+    t0 = _t.time()
+    try:
+        m.run_command("sleep 30 | cat", timeout=0.3)
+        check("a command that runs too long is stopped", False)
+    except m.subprocess.TimeoutExpired:
+        check("a command that runs too long is stopped", _t.time() - t0 < 5, _t.time() - t0)
 
     # ---- the page's own JavaScript ------------------------------------
     page = (ROOT / "index.html").read_text()
