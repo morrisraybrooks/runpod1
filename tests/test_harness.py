@@ -270,7 +270,8 @@ def main():
     sent = {}
     class FakeStream:
         status_code = 200
-        def raise_for_status(self): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
         def iter_lines(self):
             return [b'data: {"choices":[{"delta":{"content":"hi"}}]}', b'data: [DONE]']
     def fake_post(url, json=None, stream=None, timeout=None):
@@ -383,6 +384,73 @@ def main():
             check("/api/run checks the token",
                   "check_auth" in inspect.getsource(r.endpoint))
     check("/api/run is registered on the app", found)
+
+    # ---- settings -----------------------------------------------------
+    from fastapi.testclient import TestClient as _TC
+    import threading as _th, time as _t
+    _c, _h = _TC(m.app), {"x-token": m.TOKEN}
+    ws.mkdir(parents=True, exist_ok=True)
+    m.BACKEND_FILE = str(tmp / "backend")
+    kept = (m.MAX_STEPS, m.THINKING_DEFAULT, m.WORKSPACE)
+    m.THINKING_DEFAULT = True
+    _c.post("/api/config", json={"thinking": "off"}, headers=_h)
+    check("thinking 'off' really turns it off", m.THINKING_DEFAULT is False)
+    r = _c.post("/api/config", json={"max_steps": 7, "workspace": "/no/such"}, headers=_h)
+    check("a missing workspace is refused", r.status_code == 400, r.status_code)
+    check("and nothing else in that request is applied", m.MAX_STEPS == kept[0])
+    check("settings that were not sent leave the model address alone",
+          not pathlib.Path(m.BACKEND_FILE).exists())
+    m.MAX_STEPS, m.THINKING_DEFAULT, _ = kept
+
+    # ---- the editor's read and save ------------------------------------
+    (ws / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+    (ws / "latin.txt").write_bytes(b"caf\xe9\n")
+    r = _c.get("/api/file?edit=1&path=crlf.txt", headers=_h)
+    check("line endings reach the editor untouched", r.content == b"a\r\nb\r\n", r.content)
+    seen = r.headers["x-file-stamp"]
+    check("text that would be damaged by a save is refused",
+          _c.get("/api/file?edit=1&path=latin.txt", headers=_h).status_code == 415)
+    check("a missing file is an error, not a file saying so",
+          _c.get("/api/file?edit=1&path=gone.txt", headers=_h).status_code == 404)
+    (ws / "crlf.txt").write_text("changed by someone else")
+    r = _c.post("/api/file", json={"path": "crlf.txt", "content": "mine", "stamp": seen}, headers=_h)
+    check("saving over a newer version is refused",
+          r.status_code == 409 and "someone else" in (ws / "crlf.txt").read_text())
+
+    # ---- undo picks the last WRITE, not the youngest file ----------------
+    (ws / "young.txt").write_text("young")
+    (ws / "old.txt").write_text("old")
+    os.utime(ws / "old.txt", (1, 1))
+    _c.post("/api/file", json={"path": "young.txt", "content": "x"}, headers=_h)
+    _t.sleep(0.005)
+    _c.post("/api/file", json={"path": "old.txt", "content": "x"}, headers=_h)
+    r = _c.post("/api/undo", json={}, headers=_h).json()
+    check("undo puts back the file written last", r.get("path") == "old.txt", r)
+
+    # ---- a link that leads outside does not take the file list with it ----
+    (ws / "out").symlink_to("/usr")
+    (ws / "broken").symlink_to("/no/such/file")
+    names = [r["name"] for r in m.tree_rows(".")]
+    check("the file list survives odd links", "out" in names and "broken" in names, names)
+    (ws / "out").unlink(); (ws / "broken").unlink()
+
+    # ---- a slow turn keeps the connection awake --------------------------
+    import asyncio as _aio
+    def quiet():
+        _t.sleep(0.3)
+        yield "line\n"
+    async def collect():
+        return [x async for x in m.stream_turn(quiet(), every=0.1)]
+    got = _aio.run(collect())
+    check("silence is filled with pings", '"ping"' in got[0] and got[-1] == "line\n", got)
+
+    # ---- a timeout ends what the command started ---------------------------
+    t0 = _t.time()
+    try:
+        m.run_command("sleep 30 | cat", timeout=0.3)
+        check("a command that runs too long is stopped", False)
+    except m.subprocess.TimeoutExpired:
+        check("a command that runs too long is stopped", _t.time() - t0 < 5, _t.time() - t0)
 
     # ---- the page's own JavaScript ------------------------------------
     page = (ROOT / "index.html").read_text()
