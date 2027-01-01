@@ -357,3 +357,15 @@ test('a question that failed still says so after a reload', async ({ page }) => 
   await expect(page.locator('.note.bad')).toContainText('got no answer');
   await expect(page.locator('.note.bad button')).toHaveText('Try again');
 });
+
+test('code is tested after the model changes it, and the person sees how it went', async ({ page }) => {
+  fs.writeFileSync(path.join(WS, 'test_calc.py'),
+    'import unittest\nfrom calc import add\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n');
+  await say(page, 'make a mistake'); await finished(page);
+  const runs = page.locator('.step', { hasText: 'Run the tests' });
+  await expect(runs).toHaveCount(2);
+  await expect(runs.nth(0).locator('.tag')).toHaveText('Failed');
+  await expect(runs.nth(1).locator('.tag')).toHaveText('Passed');
+  await expect(page.locator('.note')).toContainText('passed after the last change');
+  expect(read('calc.py')).toContain('b + a');
+});

@@ -16,6 +16,29 @@ endpoint. Replies stream token-by-token.
 | `edit_file` | search-and-replace one exact chunk of a file |
 | `write_file` | create a file (or rewrite one it has already read) |
 | `run_bash` | run a shell command in the workspace |
+| `run_tests` | find out how the project is tested, build it, run the tests and show what fails |
+
+## It checks its own work
+- **Code is tested before a reply ends.** If the model changes code and stops
+  without testing it, the tests are run for it. If they fail, it is shown the
+  failure and carries on, up to 5 times.
+- **You are told what happened, not what the model claims.** The last line of a
+  reply that changed code says whether the tests passed, still fail, or could
+  not be run, and names any existing test the model changed.
+- **No tests in the project?** It is told once to run the code and look at it.
+- It knows unittest, pytest, plain `tests/test_*.py` scripts, `npm test`, CMake
+  (built in the temporary folder), `make test`, `cargo test` and `go test`.
+- `QWEN_VERIFY=off` turns this off.
+
+## What protects your files from its commands
+- **Undo covers commands.** Files that a command overwrites or deletes go into
+  the same undo as edits. Not covered: folders with more than 20,000 files or
+  300 MB (the reply says so), single files over 5 MB, `.git`, and build and
+  package folders such as `node_modules`.
+- **Commands write only inside the workspace**, temporary folders and download
+  caches, if `bwrap` works on the computer (`sudo apt install bubblewrap`).
+  They can still read other files and use the network, so this stops mistakes,
+  not attacks. `QWEN_CONFINE=off` turns it off. A Runpod pod usually can't do this.
 
 ## Built for small local models
 A 7B model is not a careful typist, so the harness guards the places it
@@ -94,7 +117,11 @@ Unmount with ./unmount-camper.sh
 - QWEN_TOKEN      login password (if blank, a random one is printed)
 - QWEN_PORT       default 8000
 - QWEN_MAX_STEPS  tool calls per turn, default 40
-- QWEN_CTX_CHARS  history size before trimming, default 120000
+- QWEN_CTX_CHARS  history size before trimming, default 400000, or less if the
+                  model holds less
+- QWEN_VERIFY     off: don't test code after the model changes it
+- QWEN_TEST_TIMEOUT seconds one test run may take, default 300
+- QWEN_CONFINE    off: let the model's commands write anywhere
 - QWEN_FOLDERS_FILE the list of added folders, default ~/.config/qwen-coder-folders.json
 - QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
 
@@ -104,11 +131,21 @@ No model needed — the backend is stubbed:
     .venv/bin/pip install httpx2
     .venv/bin/python tests/test_harness.py
     .venv/bin/python tests/test_cli.py
+    .venv/bin/python tests/test_checking.py
 
 The page is tested in a real browser against a stand-in model:
 
     npm install && npx playwright install chromium
     npx playwright test
+
+### Scoring the real model
+`evals/` has small broken Python and C++ projects. With a pod up, this asks the
+model to fix each one in a throwaway folder and checks the result with tests it
+never saw:
+
+    .venv/bin/python evals/run.py
+
+Use it before and after changing the prompt, the tools or the model.
 
 ## Needs
 - Start llama.cpp with --jinja so tool calls actually run.
@@ -119,5 +156,5 @@ The page is tested in a real browser against a stand-in model:
 - Mounted over Tailscale, the agent writes REAL files on your ODROID.
   Camper is a PUBLIC git repo: keep secrets/VIN/address out of commits
   (the loaded CLAUDE.md tells the agent this, but check diffs yourself).
-- Undo covers one file at a time, newest write first. It is a safety net,
+- Undo covers one file at a time, newest change first. It is a safety net,
   not a substitute for committing before you let the agent loose.

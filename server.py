@@ -21,14 +21,19 @@ Config via environment variables (all optional, sensible defaults):
   QWEN_TOKEN      shared password. If unset, a random one is printed at startup.
   QWEN_PORT       listen port, default 8000
   QWEN_MAX_STEPS  tool-call iterations per turn, default 40
-  QWEN_CTX_CHARS  history budget before compaction, default 120000
+  QWEN_CTX_CHARS  history budget before compaction, default 400000 or what the model holds
+  QWEN_VERIFY     "off" to stop testing code after the model changes it
+  QWEN_CONFINE    "off" to let the model's commands write outside the workspace
+  QWEN_TEST_TIMEOUT  seconds one test run may take, default 300
   QWEN_BACKUP_DIR where undo backups go, default ~/.cache/qwen-coder/backups
   QWEN_THINKING   "on" to let reasoning models think by default; default off
 """
 
 import os
 import re
+import sys
 import json
+import atexit
 import time
 import codecs
 import logging
@@ -43,6 +48,9 @@ import secrets
 import pathlib
 import requests
 import urllib3
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import harness
 from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
@@ -71,13 +79,19 @@ WORKSPACE = pathlib.Path(os.environ.get("QWEN_WORKSPACE", "./workspace")).resolv
 TOKEN     = os.environ.get("QWEN_TOKEN", "").strip()
 PORT      = int(os.environ.get("QWEN_PORT", "8000"))
 MAX_STEPS = int(os.environ.get("QWEN_MAX_STEPS", "40"))   # tool-call iterations per turn
-CTX_CHARS = int(os.environ.get("QWEN_CTX_CHARS", "120000"))  # history budget
+CTX_CHARS = int(os.environ.get("QWEN_CTX_CHARS", "400000"))  # history budget, or less if the model holds less
 MAX_NUDGES = 2          # retries when a turn is all thinking and no answer
 # Reasoning models burn minutes thinking before they touch a file, and often
 # spend a whole turn thinking and answer nothing. Off by default; the page has
 # a toggle, and QWEN_THINKING=on flips the default back.
 THINKING_DEFAULT = os.environ.get("QWEN_THINKING", "off").strip().lower() in ("1", "on", "true", "yes")
 BASH_TIMEOUT = 120      # seconds per shell command
+TEST_TIMEOUT = int(os.environ.get("QWEN_TEST_TIMEOUT", "300"))   # seconds per test run
+# Test the code after the model changes it, and send failures back to it.
+VERIFY = os.environ.get("QWEN_VERIFY", "on").strip().lower() not in ("0", "off", "false", "no")
+MAX_ROUNDS = 5          # most times one reply is sent back to check its work
+# Let the model's commands write only inside the workspace, where bwrap allows it.
+CONFINE = os.environ.get("QWEN_CONFINE", "on").strip().lower() not in ("0", "off", "false", "no")
 
 READ_MAX_BYTES = 60000  # most a single read_file returns
 TOOL_RESULT_MAX = 20000 # most any tool result puts into the model's context
@@ -404,9 +418,10 @@ def rel(p: pathlib.Path) -> str:
             continue
     return str(p)
 
-def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
-    """Copy p into the undo stack before it is changed. Returns a note."""
-    if not p.is_file():
+def backup(p: pathlib.Path, into: pathlib.Path = None, old: pathlib.Path = None) -> str:
+    """Copy p into the undo stack before it is changed. Returns a note.
+    After the change, pass the copy made earlier as old."""
+    if not (old or p).is_file():
         return ""
     try:
         dest = (into or BACKUP_DIR) / rel(p)
@@ -418,7 +433,7 @@ def backup(p: pathlib.Path, into: pathlib.Path = None) -> str:
         while target.exists():          # never overwrite an older backup
             n += 1
             target = dest.with_name(f"{dest.name}.{stamp}-{n:02d}")
-        shutil.copy2(p, target)
+        shutil.copy2(old or p, target)
         return " (previous version backed up)"
     except Exception as e:
         return f" (backup failed: {e})"
@@ -445,6 +460,25 @@ def backup_versions(relpath: str, into: pathlib.Path = None):
 # a file the model has not looked at — a small model's favourite way to
 # destroy work.
 READ_THIS_TURN = set()
+
+# What the current reply has changed and tested. Each reply runs in its own
+# thread, so two chats at once do not mix.
+_TURN = threading.local()
+
+
+def this_turn() -> harness.Turn:
+    if not hasattr(_TURN, "turn"):
+        _TURN.turn = harness.Turn()
+    return _TURN.turn
+
+
+def changed(path: str, new: bool = False):
+    """A tool changed this file. Its tests are now worth running again, and so
+    are reads and commands that were already run."""
+    this_turn().change(rel(safe_path(path)), new)
+    guard = getattr(_TURN, "guard", None)
+    if guard:
+        guard.progress()
 
 
 # The character budget for a conversation, worked out from the model's
@@ -495,6 +529,9 @@ def backend_ctx_tokens(default=8192):
     return n
 
 
+CHANGES_FILES = {"edit_file", "write_file", "mkdir", "move", "copy_path", "delete_path"}
+
+
 class RepeatGuard:
     """Stops the model running the same tool call over and over.
 
@@ -535,6 +572,12 @@ class RepeatGuard:
                 "and the result was the same every time. Running it again "
                 "will not change anything. Either use what you already have "
                 "to answer, or do something different.")
+
+    def progress(self):
+        """A file changed, so looking or running again can give a new answer.
+        Without this, edit and test three times and the fourth test run ended
+        the turn. Repeating the same change is still counted."""
+        self.seen = {k: n for k, n in self.seen.items() if k[0] in CHANGES_FILES}
 
     def stop(self, tool, args):
         """Whether this call has repeated so often the turn should end.
@@ -731,6 +774,7 @@ def tool_edit_file(path: str, old_text: str, new_text: str, replace_all: bool = 
         done = "replaced 1 occurrence"
     p.write_text(content)
     READ_THIS_TURN.add(str(p))
+    changed(path)
     return f"edited {path}: {done}{note}"
 
 def tool_write_file(path: str, content: str) -> str:
@@ -741,10 +785,12 @@ def tool_write_file(path: str, content: str) -> str:
         return (f"(refused: {path} already exists ({size} bytes) and you have not read it "
                 f"this turn. Read it first, then use edit_file for a targeted change — "
                 f"write_file would throw away whatever is in there.)")
+    new = not p.exists()
     note = backup(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content)
     READ_THIS_TURN.add(str(p))
+    changed(path, new)
     return f"wrote {len(content)} bytes to {path}{note}"
 
 # Shell commands in progress, by the thread running them, so that pressing
@@ -760,14 +806,19 @@ def kill_group(proc):
         pass
 
 
-def run_command(command: str, timeout: int = BASH_TIMEOUT):
+def run_command(command: str, timeout: int = BASH_TIMEOUT, wrap=None):
     """Run one shell command in the workspace. Returns (code, stdout, stderr).
+    wrap is a command line to run it under.
 
     The command gets its own process group. Killing only the shell on a
     timeout leaves its children holding the output pipe open, and the call
     then never returns.
     """
-    proc = subprocess.Popen(command, shell=True, cwd=str(WORKSPACE),
+    proc = subprocess.Popen([*(wrap or ()), "/bin/sh", "-c", command], cwd=str(WORKSPACE),
+                            # Python trusts its compiled copy of a file that was edited
+                            # within the same second and kept its size, so a right fix
+                            # could be tested as if it had not been made.
+                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, errors="replace",
                             start_new_session=True)
@@ -784,17 +835,168 @@ def run_command(command: str, timeout: int = BASH_TIMEOUT):
         _RUNNING.pop(me, None)
 
 
-def tool_run_bash(command: str) -> str:
+def run_fixed(command: str) -> str:
+    """Run a command that the person chose, and show its output."""
+    return show_run(command, None)
+
+
+def show_run(command, wrap) -> str:
     try:
-        code, out, err = run_command(command)
-        out += err
-        if len(out) > 8000:
-            out = out[:2000] + "\n(... middle trimmed ...)\n" + out[-6000:]
-        return f"(exit {code})\n{out}" if out else f"(exit {code}, no output)"
+        code, out, err = run_command(command, wrap=wrap)
     except subprocess.TimeoutExpired:
         return f"(command timed out after {BASH_TIMEOUT}s)"
     except Exception as e:
         return f"(error: {e})"
+    out += err
+    if len(out) > 8000:
+        out = out[:2000] + "\n(... middle trimmed ...)\n" + out[-6000:]
+    if wrap and code and "Read-only file system" in out:
+        out += "\n(Commands can only write inside the workspace.)"
+    return f"(exit {code})\n{out}" if out else f"(exit {code}, no output)"
+
+
+def confinement():
+    """What to run the model's commands under, or None."""
+    if not CONFINE:
+        return None
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    return harness.confined(WORKSPACE, ADDED.values(), [BACKUP_ROOT])
+
+
+_SNAPS = None
+_SNAP_LOCK = threading.Lock()
+_SNAP_OFF = (None, 0, "")   # a workspace that was too big, until when, and why
+
+
+def _drop_snaps():
+    global _SNAPS
+    if _SNAPS:
+        _SNAPS.close()
+        _SNAPS = None
+
+
+atexit.register(_drop_snaps)
+
+
+def guarded(run):
+    """Run one of the model's commands so that undo can put back the files it
+    overwrites or deletes. Returns (what run returned, a note, changed files,
+    new files)."""
+    global _SNAPS
+
+    def too_big(e):
+        global _SNAP_OFF
+        _drop_snaps()
+        # Finding that out can take many seconds, so not before every command.
+        _SNAP_OFF = (BACKUP_ROOT, time.time() + 600, str(e))
+        this_turn().no_undo = str(e)
+
+    with _SNAP_LOCK:
+        if _SNAP_OFF[0] == BACKUP_ROOT and time.time() < _SNAP_OFF[1]:
+            this_turn().no_undo = _SNAP_OFF[2]
+            return run(), "", [], []
+        try:
+            if _SNAPS is None or _SNAPS.home != BACKUP_ROOT:
+                _drop_snaps()
+                _SNAPS = harness.Snapshots(BACKUP_ROOT)
+            _SNAPS.before(walk_files(WORKSPACE))
+        except (harness.TooBig, OSError) as e:
+            too_big(e)
+            return run(), "", [], []
+        result = run()
+        try:
+            lost, new = _SNAPS.after(walk_files(WORKSPACE))
+        except (harness.TooBig, OSError) as e:
+            too_big(e)
+            return result, "", [], []
+        gone = []
+        for p, old in lost.items():
+            p = pathlib.Path(p)
+            backup(p, old=old)
+            if not p.exists():
+                gone.append(rel(p))
+        note = ""
+        if gone:
+            note = (f"(this deleted {len(gone)} file(s): {', '.join(gone[:10])}"
+                    + (", ..." if len(gone) > 10 else "") + ". Undo can bring them back.)")
+        return result, note, [rel(pathlib.Path(p)) for p in lost], \
+            [rel(pathlib.Path(p)) for p in new]
+
+
+def tool_run_bash(command: str) -> str:
+    wrap = confinement()
+    result, note, old, new = guarded(lambda: show_run(command, wrap))
+    touched = [(p, False) for p in old] + [(p, True) for p in new]
+    for p, is_new in touched:
+        if harness.family(p):
+            changed(p, is_new)
+    # Writing code with a command is a change, not a check of one.
+    this_turn().ran = not any(harness.family(p) for p, _ in touched)
+    if note:
+        result += "\n" + note
+    return result
+
+
+def tool_run_tests(command: str = "") -> str:
+    """Run the project's tests, or the given command, and say how it went."""
+    turn = this_turn()
+    own = not command.strip()
+    if own:
+        command, why = harness.find_check(WORKSPACE, turn.code)
+        if not command:
+            turn.passed, turn.command = None, ""
+            return ("(no tests found. " + (why + " " if why else "") + "Run the program itself with "
+                    "run_bash, with input that shows whether it works, and read the output.)")
+    wrap = confinement()
+
+    def run():
+        try:
+            code, out, err = run_command(command, TEST_TIMEOUT, wrap)
+            return code, out + err
+        except subprocess.TimeoutExpired:
+            return None, f"Still running after {TEST_TIMEOUT} seconds, so it was stopped. " \
+                         "Look for a loop that never ends or something waiting for input."
+    try:
+        # Files that a test run writes are not the model's work.
+        (code, out), note, _, _ = guarded(run)
+    except Exception as e:
+        return f"(error: {e})"
+    passed = False if code is None else harness.judge(code, out)
+    out = harness.trim_output(out.strip())
+    # Only the whole run settles whether the change is right, not a part of it.
+    if own:
+        turn.tested(command, passed, out)
+    else:
+        turn.ran = True
+    how = {True: "passed", False: "FAILED", None: "nothing was tested"}[passed]
+    return f"(exit {'timeout' if code is None else code})\n$ {command}\n{out}\n{how}" \
+        + ("\n" + note if note else "")
+
+
+FAILED_ADVICE = (
+    "\n\n[This ran because you changed code and were about to finish. It fails. Find the cause "
+    "in the output above and fix the code. Do not change a test to make it pass unless "
+    "the test itself is wrong, and say so if you do. If the failure was there before and has "
+    "nothing to do with what was asked, say that plainly and stop.]")
+
+
+def check_work() -> str:
+    """Called when the model is about to finish: test what it changed."""
+    turn = this_turn()
+    turn.rounds += 1
+    if not turn.dirty:          # it failed, and nothing has changed since
+        turn.pushed = True
+        return (f"(exit 1)\n$ {turn.command}\n{turn.output}\n"
+                "FAILED, and nothing has changed since that run." + FAILED_ADVICE)
+    result = tool_run_tests()
+    if turn.dirty:
+        turn.pushed = True      # nothing to run, so ask once
+        if not turn.ran:
+            result += ("\n\n[You changed code and have not run anything since. Check that it "
+                       "works before you finish, or say plainly that it is untested.]")
+    elif turn.passed is False:
+        result += FAILED_ADVICE
+    return result
 
 
 # --------------------------------------------------------------- actions
@@ -1006,7 +1208,12 @@ def tool_mkdir(path: str) -> str:
 
 def tool_move(path: str, to: str) -> str:
     """Move or rename one file or folder."""
-    return _as_text(op_rename, path, to)
+    was_file = safe_path(path).is_file()
+    result = _as_text(op_rename, path, to)
+    if was_file and not result.startswith("("):
+        changed(path)
+        changed(to, True)
+    return result
 
 
 def tool_copy_path(path: str, to: str = "") -> str:
@@ -1048,7 +1255,11 @@ def tool_delete_path(path: str, recursive: bool = False) -> str:
             raise ValueError(
                 f"{path} is a folder with things in it. If you really mean to "
                 f"delete all of it, call this again with recursive=True")
-        return op_delete(path)
+        was_file = p.is_file()
+        result = op_delete(path)
+        if was_file:
+            changed(path)
+        return result
     return _as_text(_del)
 
 
@@ -1060,6 +1271,7 @@ TOOLS = {
     "edit_file":  tool_edit_file,
     "write_file": tool_write_file,
     "run_bash":   tool_run_bash,
+    "run_tests":  tool_run_tests,
     "mkdir":       tool_mkdir,
     "move":        tool_move,
     "copy_path":   tool_copy_path,
@@ -1115,6 +1327,11 @@ TOOL_SCHEMA = [
         "name": "run_bash", "description": "Run a shell command in the workspace and return its output.",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string"}}, "required": ["command"]}}},
+    {"type": "function", "function": {
+        "name": "run_tests",
+        "description": "Run the project's tests and see what fails. It finds the right command by itself (pytest, unittest, npm, CMake, make, cargo, go) and builds first if needed. Use it to reproduce a bug before fixing it, and after every change.",
+        "parameters": {"type": "object", "properties": {
+            "command": {"type": "string", "description": "optional: run this instead, e.g. a single test"}}}}},
     {"type": "function", "function": {
         "name": "mkdir",
         "description": "Make a new folder, including any parent folders. Harmless if it already exists.",
@@ -1176,7 +1393,17 @@ SYSTEM_PROMPT = (
     "change is backed up so the person can undo it.\n"
     "- Never delete anything the person did not ask you to delete. If tidying up "
     "would remove work that is not yours, say what you would remove and ask first.\n"
-    "- Check your work: run the tests, the build, or the file itself with run_bash.\n"
+    "\n"
+    "Fixing bugs:\n"
+    "1. See it fail first. Use run_tests, or run the program with the input that breaks it.\n"
+    "2. Read the error, then the code it points to, then whatever calls that code. The line "
+    "that fails is often not the line that is wrong.\n"
+    "3. Fix the cause, not the one example you were shown.\n"
+    "4. Use run_tests after each change. If it fails, read the new output and keep going. "
+    "If the project has no tests, run the code and look at what it does.\n"
+    "- Do not change or delete a test to make it pass.\n"
+    "- Only say something works if you ran it and saw it work.\n"
+    "\n"
     "- Make small, clear changes and say what you did.\n"
     "- If a tool returns an error, read it and fix your call. Do not repeat the same "
     "failing call.\n"
@@ -1401,7 +1628,8 @@ def config_get(request: Request):
     return {"model": current_model(), "workspace": str(WORKSPACE),
             "backend": current_backend(), "max_steps": MAX_STEPS,
             "thinking": THINKING_DEFAULT, "port": PORT,
-            "ctx_chars": CTX_CHARS, "on_pod": ON_POD}
+            "ctx_chars": CTX_CHARS, "on_pod": ON_POD,
+            "verify": VERIFY, "confined": bool(confinement())}
 
 
 def _as_bool(v) -> bool:
@@ -2062,12 +2290,22 @@ def _backend_error(r) -> str:
     return f"The model refused the request (error {r.status_code}): {why or 'no reason given'}"
 
 
+STUCK_AFTER = 400       # the same character this many times in a row
+
+
+def _stuck(tail: str) -> bool:
+    """Whether the model has broken down into "////////", which it then keeps
+    printing until the context is full."""
+    return len(tail) >= STUCK_AFTER and tail[-1] in "/!" and not tail.strip(tail[-1])
+
+
 def _read_completion(r):
     if r.status_code >= 400:
         raise RuntimeError(_backend_error(r))
     parts = []
     thought = []
     tcs = {}   # index -> {id, name, args}
+    tail = ""
     for raw in r.iter_lines():
         if not raw:
             continue
@@ -2082,6 +2320,13 @@ def _read_completion(r):
             continue
         choices = chunk.get("choices") or [{}]
         delta = choices[0].get("delta", {}) or {}
+        said = delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
+        for tc in delta.get("tool_calls") or []:
+            said += (tc.get("function") or {}).get("arguments") or ""
+        tail = (tail + said)[-STUCK_AFTER:]
+        if _stuck(tail):
+            raise RuntimeError(f"The model broke down and kept printing {tail[-1] * 4}, so it was "
+                               "stopped. Try again. If it happens again, restart the pod.")
         if delta.get("content"):
             parts.append(delta["content"])
             yield ("text", delta["content"])
@@ -2134,7 +2379,7 @@ async def run_action(request: Request):
     if not act:
         raise HTTPException(status_code=400, detail="unknown action")
     return {"action": name, "label": act["label"],
-            "output": await run_in_threadpool(tool_run_bash, act["cmd"])}
+            "output": await run_in_threadpool(run_fixed, act["cmd"])}
 
 
 def _git(repo: pathlib.Path, *args) -> str:
@@ -2309,13 +2554,18 @@ async def chat(request: Request):
                       "workspace: " + ", ".join(sorted(ADDED)) + ". These are their real "
                       "files, not copies.")
 
+    if confinement():
+        sysprompt += ("\n\nCommands can read the whole computer but write only inside the "
+                      "workspace and temporary folders.")
+
     def gen():
         READ_THIS_TURN.clear()
+        turn = _TURN.turn = harness.Turn()
         messages = ([{"role": "system", "content": sysprompt}]
                     + drop_old_images(history))
         steps = 0
         nudges = 0
-        guard = RepeatGuard()
+        guard = _TURN.guard = RepeatGuard()
         looping = False
         try:
             while steps < MAX_STEPS:
@@ -2353,6 +2603,15 @@ async def chat(request: Request):
                         "You stopped after thinking without answering. Do not think "
                         "further. Either call a tool now, or give your answer now."})
                     continue
+                checking = not calls and VERIFY and turn.wants_check(
+                    MAX_ROUNDS, lambda: bool(harness.find_check(WORKSPACE, turn.code)[0]))
+                if checking:
+                    # The model is about to stop with untested or failing code.
+                    # Run the tests as if it had asked, so that it sees the
+                    # result and the page shows it like any other step.
+                    calls = final["tool_calls"] = [{
+                        "id": f"check_{secrets.token_hex(4)}", "type": "function",
+                        "function": {"name": "run_tests", "arguments": "{}"}}]
                 messages.append(final)
                 # Each message goes to the page as it is made, so a turn that
                 # is stopped or fails halfway is still remembered.
@@ -2365,14 +2624,14 @@ async def chat(request: Request):
                         _peek = json.loads(call["function"].get("arguments") or "{}")
                     except Exception:
                         _peek = {}
-                    if guard.stop(fn, _peek):
+                    if not checking and guard.stop(fn, _peek):
                         yield json.dumps({"type": "limit", "steps": steps,
                             "note": ("Stopped: the model kept making the same call "
                                      "with the same result and was getting nowhere. "
                                      "Nothing was changed by the repeats.")}) + "\n"
                         looping = True
                         break
-                    _warn = guard.check(fn, _peek)
+                    _warn = None if checking else guard.check(fn, _peek)
                     yield json.dumps({"type": "tool_start", "tool": fn,
                                       "args": _peek, "step": steps}) + "\n"
                     try:
@@ -2389,7 +2648,7 @@ async def chat(request: Request):
                                   + ", ".join(TOOLS) + ")")
                     else:
                         try:
-                            result = TOOLS[fn](**args)
+                            result = check_work() if checking else TOOLS[fn](**args)
                         except TypeError as e:
                             result = f"(wrong arguments for {fn}: {e})"
                         except Exception as e:
@@ -2405,13 +2664,20 @@ async def chat(request: Request):
                                      "tool_call_id": call.get("id", ""),
                                      "content": result})
                     yield json.dumps({"type": "message", "message": messages[-1]}) + "\n"
-                if looping:
+                if looping or (checking and turn.passed and not turn.dirty):
                     break
             else:
                 # loop ran out of steps rather than finishing
                 yield json.dumps({"type": "limit", "steps": MAX_STEPS,
                     "note": (f"Stopped after {MAX_STEPS} tool calls. The work may be "
                              f"unfinished — press Continue to let it carry on.")}) + "\n"
+            if turn.no_undo:
+                yield json.dumps({"type": "check", "ok": None, "note":
+                    "Undo does not cover what commands did in this reply, because this folder "
+                    f"is too big to copy ({turn.no_undo}). Commit your work with git first."}) + "\n"
+            verdict = turn.verdict()
+            if verdict:
+                yield json.dumps({"type": "check", "ok": verdict[0], "note": verdict[1]}) + "\n"
             clean = [{k: v for k, v in m.items() if not k.startswith("_")}
                      if isinstance(m, dict) else m for m in messages[1:]]
             yield json.dumps({"type": "done", "messages": clean}) + "\n"

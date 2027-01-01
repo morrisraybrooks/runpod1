@@ -3,7 +3,7 @@
 
 It streams canned replies. Which one depends on words in the last message:
 "edit" edits calc.py, "story" writes a long file, "ponder" says nothing for 30s, "slow" trickles text, "sleep" runs a long command,
-"break" answers with an error, "hostile" replies with HTML.
+"mistake" edits calc.py wrongly and fixes it once the tests have failed, "break" answers with an error, "hostile" replies with HTML.
 Run:  python tests/fake_model.py 8091
 """
 import json
@@ -51,6 +51,12 @@ def reply(messages):
         if m["role"] == "user":
             break
         done += m["role"] == "tool"
+    if "mistake" in asked:
+        def swap(old, new):
+            return call("edit_file", path="calc.py", old_text=old, new_text=new)
+        steps = [[swap("a + b", "a - b")], [{"content": "All done."}],
+                 [swap("a - b", "b + a")], [{"content": "Fixed it."}]]
+        return steps[min(done, 3)]
     if "edit" in asked:
         steps = [call("read_file", path="calc.py"),
                  call("edit_file", path="calc.py", old_text="    return a + b",
