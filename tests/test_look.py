@@ -161,6 +161,27 @@ project({"index.html": TRIPS.replace("white-space:nowrap", "overflow-wrap:anywhe
 told = m.tool_check_page("index.html")
 check("and nothing is found once those are fixed", told.startswith("(no problems found)"), told)
 
+# ------------------------------------------------ 3D
+CUBE = """<!DOCTYPE html><html lang="en"><meta name="viewport" content="width=device-width"><title>3D</title>
+<body style="font:18px sans-serif"><h1>Cube</h1><canvas id="c"></canvas><script>
+const g = c.getContext('webgl'); if (!g) throw new Error('Error creating WebGL context.');</script></html>"""
+project({"index.html": CUBE})
+told = m.tool_check_page("index.html")
+check("a 3D page works", told.startswith("(no problems found)") and "cannot show" not in told, told)
+plain = look.Browser.__init__
+look._draw.clear()
+look.Browser.__init__ = lambda self, program, flags=(): plain(self, program, ["--disable-gpu", "--disable-3d-apis"])
+told = m.tool_check_page("index.html")
+check("without 3D the page is not blamed", told.startswith("(no problems found)") and "not a fault in the page" in told, told)
+look.Browser.__init__ = plain
+look._draw.clear()
+project({"index.html": GOOD.replace("</h1>", "</h1><b style='position:absolute;top:30px;left:20px;pointer-events:none'>Label</b>")})
+check("words over other words are found", "on top of each other" in m.tool_check_page("index.html"))
+
+project({"index.html": GOOD.replace("</body>", "<div style='position:fixed;inset:0;background:#fff'><label>Password <input></label></div></body>")})
+told = m.tool_check_page("index.html")
+check("a full-screen login box is not blamed for covering the page", "on top of" not in told, told)
+
 # ------------------------------------------------ no browser
 project({})
 real, look.find_browser = look.find_browser, lambda: ""

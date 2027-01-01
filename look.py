@@ -45,6 +45,35 @@ def find_browser() -> str:
     return found[0] if found else ""
 
 
+# Ways to give a hidden browser 3D (WebGL), which it may lack by default: the
+# computer's graphics chip, or else the processor, which is far slower.
+DRAW = (["--use-angle=gl-egl", "--ignore-gpu-blocklist"], ["--enable-unsafe-swiftshader"])
+_draw = {}                      # browser -> (which of these works here, whether 3D does)
+HAS_3D = "!!(c => c.getContext('webgl2') || c.getContext('webgl'))(document.createElement('canvas'))"
+ABOUT_3D = re.compile(r"webgl", re.I)
+
+
+def open_browser(program):
+    """A Browser with 3D if this computer can. Returns (browser, has 3D)."""
+    if program in _draw:
+        flags, works = _draw[program]
+        return Browser(program, flags), works
+    for flags in DRAW:
+        b = None
+        try:
+            b = Browser(program, flags)
+            if b.js(HAS_3D):
+                _draw[program] = flags, True
+                return b, True
+        except Exception:       # some computers can't even start it that way
+            pass
+        if b:
+            b.close()
+    b = Browser(program)
+    _draw[program] = (), False
+    return b, False
+
+
 class NoBrowser(Exception):
     pass
 
@@ -52,12 +81,12 @@ class NoBrowser(Exception):
 class Browser:
     """One hidden browser tab."""
 
-    def __init__(self, program: str):
+    def __init__(self, program: str, flags=()):
         from websockets.sync.client import connect
         self.home = tempfile.mkdtemp(prefix="qwen-look-")
         args = [program, "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.home}",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
-                "--disable-background-networking", "--disable-component-update", "--hide-scrollbars", "about:blank"]
+                "--disable-background-networking", "--disable-component-update", "--hide-scrollbars", *flags, "about:blank"]
         if os.geteuid() == 0:
             args.insert(1, "--no-sandbox")      # Chrome refuses to start as root without it
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -199,7 +228,11 @@ MEASURE = r"""((phone) => {
   const light = c => { const f = v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; return .2126 * f(c[0]) + .7152 * f(c[1]) + .0722 * f(c[2]); };
   const behind = e => { for (; e; e = e.parentElement) { const s = getComputedStyle(e); if (s.backgroundImage !== 'none') return null;
     const c = rgb(s.backgroundColor); if (!c) return null; if (c[3] === 1) return c; if (c[3] > 0) return null; } return [255, 255, 255, 1]; };
-  const all = [...document.body.querySelectorAll('*')].slice(0, 4000).filter(seen);
+  // A login box or dialog that fills the screen hides what is behind it on purpose.
+  let sheet = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  for (; sheet; sheet = sheet.parentElement) { const r = sheet.getBoundingClientRect();
+    if (sheet.matches('dialog') || (getComputedStyle(sheet).position === 'fixed' && r.width * r.height > .8 * innerWidth * innerHeight && sheet.querySelector('button, input, a[href]'))) break; }
+  const all = [...(sheet || document.body).querySelectorAll('*')].slice(0, 4000).filter(seen);
   const wide = document.documentElement.clientWidth;     // innerWidth grows when a phone zooms out to fit
   const page = document.documentElement.scrollWidth;
   if (page > wide + 2) {
@@ -208,6 +241,20 @@ MEASURE = r"""((phone) => {
     say('runs off the side of the screen, so it scrolls sideways', deepest.slice(0, 3).map(name).join(', ') || 'the page is ' + page + ' px wide');
   }
   if (phone && !document.querySelector('meta[name=viewport]')) say('has no viewport tag, so phones show it tiny', 'add <meta name="viewport" content="width=device-width, initial-scale=1">');
+  // Words drawn over other words. Labels that let clicks through are only found this way.
+  const words = all.filter(e => [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim())).slice(0, 300).map(e => {
+    const g = document.createRange(); g.selectNodeContents(e);
+    return [e, [...g.getClientRects()].filter(r => r.width && r.height).slice(0, 20)]; });     // one per line
+  const area = l => l.reduce((n, r) => n + r.width * r.height, 0);
+  for (let i = 0; i < words.length; i++) for (let k = i + 1; k < words.length; k++) {
+    const [e, a] = words[i], [f, b] = words[k];
+    let both = 0;
+    for (const p of a) for (const q of b) {
+      const w = Math.min(p.right, q.right) - Math.max(p.left, q.left), h = Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top);
+      if (w > 4 && h > 4) both += w * h;
+    }
+    if (both > .25 * Math.min(area(a), area(b)) && !e.contains(f) && !f.contains(e)) say('has words lying on top of each other', name(e) + ' and ' + name(f));
+  }
   for (const e of all) {
     const s = getComputedStyle(e), r = e.getBoundingClientRect();
     const own = [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
@@ -336,6 +383,7 @@ class Result:
         self.broken = []            # errors, and buttons that do nothing
         self.looks = []             # what is hard to see, read or press
         self.clicked = 0
+        self.no_3d = False          # it has 3D, which could not be shown here
 
 
 def look(url: str, click: bool) -> Result:
@@ -345,7 +393,7 @@ def look(url: str, click: bool) -> Result:
         raise NoBrowser("no Chrome or Chromium on this computer")
     until = time.time() + MAX_SECONDS
     r = Result()
-    b = Browser(program)
+    b, has_3d = open_browser(program)
     looks = {}                      # what -> size -> where
     full = []                       # pictures of the page with the most on it
 
@@ -386,6 +434,10 @@ def look(url: str, click: bool) -> Result:
             where = list(dict.fromkeys(w for l in by_size.values() for w in l))
             more = f", and {len(where) - 6} more" if len(where) > 6 else ""
             r.looks.append(f"at {' and '.join(by_size)} size it {what}: {'; '.join(where[:6])}{more}")
+        if not has_3d:
+            # The page is not at fault, so it must not be "fixed" for this.
+            r.no_3d = any(ABOUT_3D.search(x) for x in r.broken)
+            r.broken = [x for x in r.broken if not ABOUT_3D.search(x)]
     finally:
         b.close()
     return r
