@@ -11,4 +11,12 @@ export QWEN_TOKEN="${QWEN_TOKEN:-}"
 if [ ! -d .venv ]; then python3 -m venv .venv; fi
 . .venv/bin/activate
 pip install -q -r requirements.txt
+
+# Install Node dependencies (Playwright for browser automation)
+if [ -f package.json ] && command -v npm >/dev/null; then
+    npm ci --quiet
+    # Install Playwright browsers
+    npx playwright install chromium --with-deps --quiet 2>/dev/null || true
+fi
+
 exec python3 server.py
