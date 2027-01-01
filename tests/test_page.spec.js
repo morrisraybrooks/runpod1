@@ -369,3 +369,14 @@ test('code is tested after the model changes it, and the person sees how it went
   await expect(page.locator('.note')).toContainText('passed after the last change');
   expect(read('calc.py')).toContain('b + a');
 });
+
+test('a page the model makes is opened, and its pictures are shown', async ({ page }) => {
+  test.skip(!process.env.CHROMIUM && !process.env.QWEN_BROWSER, 'needs a browser for the server');
+  await say(page, 'make a webpage'); await finished(page);
+  const look = page.locator('.step', { hasText: 'Look at the page' });
+  await expect(look.locator('.tag')).toHaveText('No problems found');
+  await expect(look.locator('img')).toHaveCount(2);
+  await expect(look.locator('img').first()).toBeVisible();
+  await expect(page.locator('.note').last()).toContainText('Opened hello.html at computer and phone size');
+  await page.screenshot({ path: path.join(process.env.QC_TEST_DIR, 'look.png') });
+});

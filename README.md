@@ -17,6 +17,23 @@ endpoint. Replies stream token-by-token.
 | `write_file` | create a file (or rewrite one it has already read) |
 | `run_bash` | run a shell command in the workspace |
 | `run_tests` | find out how the project is tested, build it, run the tests and show what fails |
+| `check_page` | open a web page in a hidden browser, take pictures and try its buttons |
+
+## It looks at the pages it makes
+When the model changes a web page, the page is opened in a hidden Chrome or
+Chromium on the computer that runs the server, before the reply ends.
+
+- **Pictures** at computer and phone size go to the model, if it can see, and
+  into the chat for you.
+- **Broken things:** script errors, files that don't load, and buttons that do
+  nothing. It presses up to 25 buttons, and nothing they try to send goes out.
+- **Hard to use:** text that is small, pale or cut off, sideways scrolling,
+  things lying on top of buttons, boxes without a label.
+- Problems go back to the model, up to 3 times per reply. The last line tells
+  you what is left.
+- Plain HTML pages are found and opened by themselves. For Flask, React and the
+  like the model has to say how to start the program.
+- `QWEN_BROWSER` picks the browser. Without one, pages are not looked at.
 
 ## It checks its own work
 - **Code is tested before a reply ends.** If the model changes code and stops
@@ -132,6 +149,7 @@ No model needed — the backend is stubbed:
     .venv/bin/python tests/test_harness.py
     .venv/bin/python tests/test_cli.py
     .venv/bin/python tests/test_checking.py
+    .venv/bin/python tests/test_look.py
 
 The page is tested in a real browser against a stand-in model:
 

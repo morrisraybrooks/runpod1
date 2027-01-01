@@ -46,11 +46,13 @@ import shutil
 import subprocess
 import secrets
 import pathlib
+import tempfile
 import requests
 import urllib3
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import harness
+import look
 from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import (HTMLResponse, JSONResponse, PlainTextResponse,
@@ -985,6 +987,115 @@ FAILED_ADVICE = (
     "nothing to do with what was asked, say that plainly and stop.]")
 
 
+MAX_LOOKS = 3           # most times one reply is sent back to look at its page
+
+
+def _look_at(url, name, click):
+    turn = this_turn()
+    found = look.look(url, click)
+    turn.page_seen = (name, found.broken, found.looks, found.clicked)
+    turn.page_dirty = False
+    turn.pictures = ("", found.pictures)
+    lines = [f"({len(found.broken) + len(found.looks)} problems)" if found.broken or found.looks
+             else "(no problems found)",
+             f"Opened {name} at computer size (1280 wide) and phone size (390 wide)"
+             + (f" and pressed {found.clicked} buttons or links." if found.clicked else ".")]
+    if found.broken:
+        lines += ["", "Broken:"] + ["- " + x for x in found.broken[:20]]
+    if found.looks:
+        lines += ["", "Hard to see, read or press:"] + ["- " + x for x in found.looks[:20]]
+    return "\n".join(lines)
+
+
+def tool_check_page(page: str = "", start: str = "") -> str:
+    """Open a web page in a hidden browser, take pictures and try its buttons."""
+    turn = this_turn()
+    page, start = page.strip(), start.strip()
+    try:
+        if look.is_local(page):
+            if not start:       # already running, maybe on real data: only look
+                return _look_at(page, page, False)
+            wrap = confinement()
+
+            def run():
+                with open(os.devnull, "r+b") as nothing, tempfile.TemporaryFile() as log:
+                    proc = subprocess.Popen([*(wrap or ()), "/bin/sh", "-c", start], cwd=str(WORKSPACE),
+                                            stdin=nothing, stdout=log, stderr=log, start_new_session=True,
+                                            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", BROWSER="none"))
+                    _RUNNING[threading.get_ident()] = proc
+                    try:
+                        if not look.wait_for(page, 40, lambda: proc.poll() is None):
+                            log.seek(0)
+                            said = log.read().decode("utf-8", "replace")[-3000:]
+                            return f"(could not open {page}: `{start}` did not answer there)\n{said}"
+                        return _look_at(page, page, True)
+                    finally:
+                        _RUNNING.pop(threading.get_ident(), None)
+                        kill_group(proc)
+                        proc.wait()
+            if look.wait_for(page, 0.5, lambda: True):
+                return (f"(could not start: something is already running at {page}. Use another port, "
+                        "or leave out start to look at what is there.)")
+            return guarded(run)[0]
+        if "://" in page:
+            return "(refused: only pages on this computer can be checked. Use fetch_url to read a website.)"
+        if page:
+            found, program = safe_path(page), False
+            if not found.is_file():
+                return f"(no such file: {page})"
+            program = found.suffix.lower() not in (".html", ".htm") or bool(look.TEMPLATE.search(look._text(found)))
+        else:
+            found, program = look.find_page(WORKSPACE, turn.pages)
+        if program or not found:
+            return ("(could not open it by itself: this page is made by a program. Call check_page with "
+                    "page='http://localhost:PORT/' and start='the command that runs it on that port'.)")
+        top = next((t for t in (WORKSPACE, *ADDED.values()) if t in found.resolve().parents), found.parent)
+        served = look.Served(found, top)
+        try:
+            return _look_at(served.url, rel(found), True)
+        finally:
+            served.close()
+    except look.NoBrowser as e:
+        return f"(could not look at the page: {e})"
+
+
+def check_page_work() -> str:
+    """Called when the model is about to finish: look at the page it changed."""
+    turn = this_turn()
+    turn.page_rounds += 1
+    if not turn.page_dirty:     # problems, and nothing has changed since
+        turn.page_pushed = True
+        return ("(still broken, and nothing has changed since)\n" + "\n".join("- " + x for x in turn.page_seen[1])
+                + "\n\n[Fix these, or say plainly which of them you are leaving and why.]")
+    result = tool_check_page()
+    if turn.page_dirty:
+        turn.page_pushed = True     # it could not be opened, so say so only once
+        return result
+    return result + (
+        "\n\n[This ran because you changed a page and were about to finish. "
+        + ("The pictures follow. Look at them as the person will: is anything missing, overlapping, cramped, "
+           "lopsided or ugly? " if _SEES.get(current_backend()) else "")
+        + "Fix what is wrong with edit_file and it will be looked at again. Leave alone what was already "
+          "there and has nothing to do with what was asked. If it is all good, finish with one short sentence.]")
+
+
+def with_pictures(messages):
+    """The conversation as the model gets it: the pictures of the page follow
+    the check that took them. They are not kept in the chat itself."""
+    call, pictures = this_turn().pictures
+    if not (call and pictures and _SEES.get(current_backend())):
+        return messages
+    for i, m in enumerate(messages):
+        if isinstance(m, dict) and m.get("tool_call_id") == call:
+            while i + 1 < len(messages) and messages[i + 1].get("role") == "tool":
+                i += 1
+            parts = [{"type": "text", "text": "[Pictures of the page from check_page: "
+                      + ", then ".join(f"{n} size" for n, _ in pictures) + "]"}]
+            parts += [{"type": "image_url", "image_url": {"url": u}} for _, u in pictures]
+            return messages[:i + 1] + [{"role": "user", "content": parts}] + messages[i + 1:]
+    return messages
+
+
 def check_work() -> str:
     """Called when the model is about to finish: test what it changed."""
     turn = this_turn()
@@ -1277,6 +1388,7 @@ TOOLS = {
     "write_file": tool_write_file,
     "run_bash":   tool_run_bash,
     "run_tests":  tool_run_tests,
+    "check_page": tool_check_page,
     "mkdir":       tool_mkdir,
     "move":        tool_move,
     "copy_path":   tool_copy_path,
@@ -1337,6 +1449,12 @@ TOOL_SCHEMA = [
         "description": "Run the project's tests and see what fails. It finds the right command by itself (pytest, unittest, npm, CMake, make, cargo, go) and builds first if needed. Use it to reproduce a bug before fixing it, and after every change.",
         "parameters": {"type": "object", "properties": {
             "command": {"type": "string", "description": "optional: run this instead, e.g. a single test"}}}}},
+    {"type": "function", "function": {
+        "name": "check_page",
+        "description": "Open a web page you made in a hidden browser, at computer and phone size. You get pictures of it, script errors, text that is too small, pale or cut off, and buttons that do nothing. Use it after changing how a page looks or works.",
+        "parameters": {"type": "object", "properties": {
+            "page": {"type": "string", "description": "an .html file, or http://localhost:PORT/ for a page that a program makes. Leave it out for the page you just changed"},
+            "start": {"type": "string", "description": "command that starts the program, e.g. 'python3 app.py' or 'npm run dev -- --port 5199'. It is stopped afterwards"}}}}},
     {"type": "function", "function": {
         "name": "mkdir",
         "description": "Make a new folder, including any parent folders. Harmless if it already exists.",
@@ -1408,6 +1526,17 @@ SYSTEM_PROMPT = (
     "If the project has no tests, run the code and look at what it does.\n"
     "- Do not change or delete a test to make it pass.\n"
     "- Only say something works if you ran it and saw it work.\n"
+    "\n"
+    "Building screens and web pages:\n"
+    "- Think about what the person does there, and make the main action the most obvious thing.\n"
+    "- Text 16 px or bigger, strong contrast, buttons at least 44 px high, a label on every box.\n"
+    "- A few colours, one font, even spacing in steps of 8 px, things lined up with each other.\n"
+    "- It must fit a phone: include the viewport tag, no fixed widths, let rows wrap.\n"
+    "- Every button must do something that can be seen. Show what happens while it waits, when "
+    "there is nothing to show yet, and when something goes wrong, in plain words.\n"
+    "- Match the look of the pages that are already there. Plain HTML, CSS and JavaScript "
+    "unless the project uses something else.\n"
+    "- Look at it with check_page, and fix what it finds.\n"
     "\n"
     "- Make small, clear changes and say what you did.\n"
     "- If a tool returns an error, read it and fix your call. Do not repeat the same "
@@ -2271,7 +2400,8 @@ def hang_up(ident):
 def stream_completion(messages, thinking=None):
     """Stream one model turn. Yields ('text', delta) as tokens arrive, then
     one final ('final', assistant_message) with content + any tool_calls."""
-    payload = {"model": current_model(), "messages": messages, "tools": TOOL_SCHEMA,
+    payload = {"model": current_model(), "messages": with_pictures(messages),
+               "tools": [t for t in TOOL_SCHEMA if t["function"]["name"] != "check_page" or look.find_browser()],
                "temperature": 0.3, "stream": True}
     if not (THINKING_DEFAULT if thinking is None else thinking):
         # Qwen3 and friends read this out of the chat template.
@@ -2619,15 +2749,20 @@ async def chat(request: Request):
                         "You stopped after thinking without answering. Do not think "
                         "further. Either call a tool now, or give your answer now."})
                     continue
-                checking = not calls and VERIFY and turn.wants_check(
-                    MAX_ROUNDS, lambda: bool(harness.find_check(WORKSPACE, turn.code)[0]))
+                checking = []
+                if not calls and VERIFY:
+                    if turn.wants_check(MAX_ROUNDS, lambda: bool(harness.find_check(WORKSPACE, turn.code)[0])):
+                        checking.append("run_tests")
+                    if look.find_browser() and turn.wants_look(
+                            MAX_LOOKS, lambda: any(look.find_page(WORKSPACE, turn.pages))):
+                        checking.append("check_page")
                 if checking:
                     # The model is about to stop with untested or failing code.
                     # Run the tests as if it had asked, so that it sees the
                     # result and the page shows it like any other step.
                     calls = final["tool_calls"] = [{
                         "id": f"check_{secrets.token_hex(4)}", "type": "function",
-                        "function": {"name": "run_tests", "arguments": "{}"}}]
+                        "function": {"name": name, "arguments": "{}"}} for name in checking]
                 messages.append(final)
                 # Each message goes to the page as it is made, so a turn that
                 # is stopped or fails halfway is still remembered.
@@ -2664,7 +2799,8 @@ async def chat(request: Request):
                                   + ", ".join(TOOLS) + ")")
                     else:
                         try:
-                            result = check_work() if checking else TOOLS[fn](**args)
+                            result = (TOOLS[fn](**args) if not checking else
+                                      check_work() if fn == "run_tests" else check_page_work())
                         except TypeError as e:
                             result = f"(wrong arguments for {fn}: {e})"
                         except Exception as e:
@@ -2674,13 +2810,17 @@ async def chat(request: Request):
                     if _warn:
                         # Said where the model reads it, not only in the log.
                         result = result + "\n\n[" + _warn + "]"
+                    shown = {}
+                    if fn == "check_page" and turn.pictures[1] and not turn.pictures[0]:
+                        turn.pictures = (call.get("id", ""), turn.pictures[1])
+                        shown = {"pictures": [{"size": n, "src": u} for n, u in turn.pictures[1]]}
                     yield json.dumps({"type": "tool", "tool": fn, "args": args,
-                                      "result": result[:4000], "step": steps}) + "\n"
+                                      "result": result[:4000], "step": steps, **shown}) + "\n"
                     messages.append({"role": "tool",
                                      "tool_call_id": call.get("id", ""),
                                      "content": result})
                     yield json.dumps({"type": "message", "message": messages[-1]}) + "\n"
-                if looping or (checking and turn.passed and not turn.dirty):
+                if looping or (checking == ["run_tests"] and turn.passed and not turn.dirty):
                     break
             else:
                 # loop ran out of steps rather than finishing
@@ -2691,8 +2831,7 @@ async def chat(request: Request):
                 yield json.dumps({"type": "check", "ok": None, "note":
                     "Undo does not cover what commands did in this reply, because this folder "
                     f"is too big to copy ({turn.no_undo}). Commit your work with git first."}) + "\n"
-            verdict = turn.verdict()
-            if verdict:
+            for verdict in filter(None, (turn.verdict(), turn.page_verdict())):
                 yield json.dumps({"type": "check", "ok": verdict[0], "note": verdict[1]}) + "\n"
             clean = [{k: v for k, v in m.items() if not k.startswith("_")}
                      if isinstance(m, dict) else m for m in messages[1:]]

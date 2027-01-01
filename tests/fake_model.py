@@ -57,6 +57,11 @@ def reply(messages):
         steps = [[swap("a + b", "a - b")], [{"content": "All done."}],
                  [swap("a - b", "b + a")], [{"content": "Fixed it."}]]
         return steps[min(done, 3)]
+    if "webpage" in asked:
+        page = ('<!DOCTYPE html><meta name="viewport" content="width=device-width"><title>Hi</title>'
+                '<body style="font:20px sans-serif"><h1>Hello</h1>')
+        steps = [[call("write_file", path="hello.html", content=page)], [{"content": "Here it is."}], [{"content": "It looks right."}]]
+        return steps[min(done, 2)]
     if "edit" in asked:
         steps = [call("read_file", path="calc.py"),
                  call("edit_file", path="calc.py", old_text="    return a + b",
