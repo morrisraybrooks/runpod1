@@ -1004,6 +1004,9 @@ def _look_at(url, name, click):
         lines += ["", "Broken:"] + ["- " + x for x in found.broken[:20]]
     if found.looks:
         lines += ["", "Hard to see, read or press:"] + ["- " + x for x in found.looks[:20]]
+    if found.no_3d:
+        lines += ["", "This page draws in 3D, which the hidden browser on this computer cannot show. That is "
+                      "not a fault in the page, so do not change it for that. The 3D part is untested."]
     return "\n".join(lines)
 
 
@@ -1451,7 +1454,7 @@ TOOL_SCHEMA = [
             "command": {"type": "string", "description": "optional: run this instead, e.g. a single test"}}}}},
     {"type": "function", "function": {
         "name": "check_page",
-        "description": "Open a web page you made in a hidden browser, at computer and phone size. You get pictures of it, script errors, text that is too small, pale or cut off, and buttons that do nothing. Use it after changing how a page looks or works.",
+        "description": "Open a web page you made in a hidden browser, at computer and phone size. You get pictures of it, script errors, text that is too small, pale or cut off, and buttons that do nothing. Use it after changing how a page looks or works. A browser started with run_bash does not work.",
         "parameters": {"type": "object", "properties": {
             "page": {"type": "string", "description": "an .html file, or http://localhost:PORT/ for a page that a program makes. Leave it out for the page you just changed"},
             "start": {"type": "string", "description": "command that starts the program, e.g. 'python3 app.py' or 'npm run dev -- --port 5199'. It is stopped afterwards"}}}}},

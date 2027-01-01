@@ -36,6 +36,8 @@ Chromium on the computer that runs the server, before the reply ends.
   you what is left.
 - Plain HTML pages are found and opened by themselves. For Flask, React and the
   like the model has to say how to start the program.
+- 3D pages (WebGL) are drawn with the computer's graphics chip, or slowly
+  without one. If neither works, it says so and doesn't blame the page.
 - `QWEN_BROWSER` picks the browser. Without one, pages are not looked at.
 
 ## It checks its own work
