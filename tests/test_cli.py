@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Tests for the command-line chat. The real server runs on a local port with a
+Tests for the command-line tool. The real server runs on a local port with a
 stubbed model, and cli.py talks to it over HTTP. Run it with the server's venv:
 
     .venv/bin/python tests/test_cli.py
@@ -14,6 +14,7 @@ import io
 import os
 import pathlib
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -196,6 +197,59 @@ def main():
     check("a single prompt still works",
           "reply to just once" in out.getvalue() and contents(seen[0]) == ["just once"],
           out.getvalue())
+
+    # ---------------- files and shell, run the way a person runs them
+    ws = tmp / "ws"
+
+    def run(*args):
+        p = subprocess.run([sys.executable, str(ROOT / "cli.py"), *args],
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    (ws / "src").mkdir()
+    (ws / "src" / "app.py").write_text("print('hi')\n")
+    code, out, err = run("file", "list")
+    check("file list shows files inside folders",
+          code == 0 and "a.txt" in out and "app.py" in out, (code, out, err))
+
+    code, out, err = run("file", "read", "--path", "a.txt")
+    check("file read prints the file", code == 0 and "hello from a file" in out, (code, out, err))
+    code, out, err = run("file", "read", "--path", "gone.txt")
+    check("reading a missing file is an error", code == 1 and "gone.txt" in err, (code, out, err))
+
+    odd = "src/r&d #1.txt"
+    code, out, err = run("file", "write", "--path", odd, "--content", "caf\u00e9")
+    check("file write saves and says so",
+          code == 0 and "Written" in out and (ws / odd).read_text(encoding="utf-8") == "caf\u00e9",
+          (code, out, err))
+    code, out, err = run("file", "read", "--path", odd)
+    check("names with & and # can be read", code == 0 and "caf\u00e9" in out, (code, out, err))
+    (ws / "a&b").mkdir()
+    (ws / "a&b" / "inner.txt").write_text("x")
+    code, out, err = run("file", "list", "--path", "a&b")
+    check("and listed", code == 0 and "inner.txt" in out, (code, out, err))
+
+    (tmp / "local.txt").write_text("from my computer\n")
+    code, out, err = run("file", "write", "--path", "a.txt", "--file", str(tmp / "local.txt"))
+    check("file write can send a local file",
+          code == 0 and (ws / "a.txt").read_text() == "from my computer\n", (code, out, err))
+    code, out, err = run("file", "write", "--path", "a.txt")
+    check("file write without content does not blank the file",
+          code != 0 and (ws / "a.txt").read_text() == "from my computer\n", (code, out, err))
+
+    code, out, err = run("file", "delete", "--path", "src")
+    check("a folder is not deleted without --recursive",
+          code == 1 and "--recursive" in err and (ws / "src").is_dir(), (code, out, err))
+    code, out, err = run("file", "delete", "--path", "src", "--recursive")
+    check("and is with it", code == 0 and not (ws / "src").exists(), (code, out, err))
+    code, out, err = run("file", "delete", "--path", "a.txt")
+    check("file delete removes a file", code == 0 and not (ws / "a.txt").exists(), (code, out, err))
+
+    code, out, err = run("shell", "-c", "echo made > made.txt; cat made.txt")
+    check("shell runs in the workspace",
+          code == 0 and out.strip() == "made" and (ws / "made.txt").is_file(), (code, out, err))
+    code, out, err = run("shell", "-c", "exit 3")
+    check("shell passes on the exit code", code == 3, (code, out, err))
 
     server.should_exit = True
     if FAILED:
