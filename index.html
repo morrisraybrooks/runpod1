@@ -1312,6 +1312,7 @@ const TOOLS = {
   edit_file:  ["pen",  a => ["Edit ", q(a.path)]],
   write_file: ["pen",  a => ["Write ", q(a.path)]],
   run_bash:   ["term", a => ["Run ", q(a.command)]],
+  run_tests:  ["term", a => a.command ? ["Test with ", q(a.command)] : ["Run the tests"]],
   list_dir:   ["folder", a => ["List ", q(a.path || "workspace")]],
   glob:       ["find", a => ["Find files ", q(a.pattern)]],
   grep:       ["find", a => ["Search for ", q(a.pattern)]],
@@ -1324,7 +1325,7 @@ const TOOLS = {
 };
 const STOPPED = "(stopped by the person before this finished)";
 function failed(tool, r){
-  if (tool === "run_bash") return !/^\(exit 0\b/.test(r);
+  if (tool === "run_bash" || tool === "run_tests") return !/^\(exit 0\b/.test(r);
   if (tool === "edit_file") return !r.startsWith("edited");
   if (tool === "write_file") return !r.startsWith("wrote");
   return /^\((refused|failed|error|no such|not a|not readable|could not|unknown tool|wrong arg|tool error|bad |fetch failed|search failed|web search is off|HTTP \d|stopped)/.test(r);
@@ -1350,9 +1351,10 @@ function addTool(tool, args){
       d.open = lines.length <= 24;
       d.append(el("div", {class:"acts"}, el("button", {onclick: () => openFile(args.path)}, "Open in editor")));
     } else {
-      if (tool === "run_bash") { const m = result.match(/^\(exit (-?\d+)/); tag.textContent = bad ? (m ? "Exit " + m[1] : "Failed") : "Done"; }
+      if (tool === "run_tests") tag.textContent = !bad ? "Passed" : /^\(no tests/.test(result) ? "No tests" : "Failed";
+      else if (tool === "run_bash") { const m = result.match(/^\(exit (-?\d+)/); tag.textContent = bad ? (m ? "Exit " + m[1] : "Failed") : "Done"; }
       else tag.textContent = bad ? "Didn't work" : "";
-      text(tool === "run_bash" ? result.replace(/^\(exit -?\d+\)\n/, "").replace(/^\(exit -?\d+, no output\)/, "(no output)") : result);
+      text(/^run_(bash|tests)$/.test(tool) ? result.replace(/^\(exit -?\d+\)\n/, "").replace(/^\(exit -?\d+, no output\)/, "(no output)") : result);
     }
     follow();
   } };
@@ -1540,14 +1542,15 @@ async function run(){
     text(ev){ thought?.end(); thought = null; reply ||= addReply(); reply.push(ev.delta); unsaid += ev.delta; busy("Writing"); },
     thinking(ev){ thought ||= addThinking(); thought.push(ev.delta); busy("Thinking"); },
     preparing(ev){ closeText(); busy({write_file:"Writing a file", edit_file:"Writing an edit"}[ev.tool] || "Preparing the next step"); },
-    tool_start(ev){ closeText(); card = addTool(ev.tool, ev.args); busy(ev.tool === "run_bash" ? "Running a command" : "Working on step " + ev.step); },
+    tool_start(ev){ closeText(); card = addTool(ev.tool, ev.args); busy(ev.tool === "run_tests" ? "Running the tests" : ev.tool === "run_bash" ? "Running a command" : "Working on step " + ev.step); },
     tool(ev){
       closeText(); (card || addTool(ev.tool, ev.args)).done(ev.result || ""); card = null; busy("Waiting for the model");
-      if (/^(edit_file|write_file|move|copy_path|delete_path|mkdir|run_bash)$/.test(ev.tool)) { refreshTree(); syncOpenFiles(); countChanges(); }
+      if (/^(edit_file|write_file|move|copy_path|delete_path|mkdir|run_bash|run_tests)$/.test(ev.tool)) { refreshTree(); syncOpenFiles(); countChanges(); }
     },
     message(ev){ made.push(ev.message); unsaid = ""; messages = before.concat(made); keepChat(); },
     note(){ busy("Trimmed old output to make room"); },
     stalled(ev){ closeText(); addNote(ev.note); },
+    check(ev){ closeText(); addNote(ev.note, ev.ok === false); },
     limit(ev){ closeText(); card?.done("(stopped: the same call kept giving the same result)"); card = null;
       addNote(ev.note, false, el("button", {class:"edge", onclick: () => send(CONTINUE)}, "Continue")); },
     done(ev){ messages = settle(ev.messages); ended = true; },

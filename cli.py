@@ -199,7 +199,7 @@ def run_turn(messages, thinking):
             elif kind == "tool":
                 print(f"\n[Tool: {event.get('tool')}]")
                 print(f"  Result: {event.get('result', '')[:200]}")
-            elif kind in ("note", "stalled", "limit"):
+            elif kind in ("note", "stalled", "limit", "check"):
                 print(f"\n[{event.get('note')}]")
             elif kind == "done":
                 print()
