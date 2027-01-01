@@ -908,6 +908,15 @@ def main():
           sum(m.msg_chars(x) for x in kept) <= budget,
           sum(m.msg_chars(x) for x in kept))
 
+    # a model that sees pictures pays per picture, not per byte
+    url = m.current_backend()
+    m._SEES[url] = True
+    kept, trimmed = m.compact([img_msg(1_700_000)], budget=budget)
+    check("a photo is kept for a model that can see", trimmed == 0, trimmed)
+    many = [{"role": "user", "content": [img_msg(900_000)["content"][1]] * 40}]
+    check("but not more pictures than it can hold", m.compact(many, budget=budget)[1] > 0)
+    del m._SEES[url]
+
     # a giant pasted TEXT message was never trimmable either: compact()
     # only ever touched role=="tool"
     paste = [{"role": "user", "content": "x" * 2_000_000}]
